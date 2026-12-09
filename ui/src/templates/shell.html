@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>GPT 蜂群与多账号控制台</title>
+<style>
+/* {{INLINE_CSS}} */
+</style>
+</head>
+<body>
+
+  <svg xmlns="http://www.w3.org/2000/svg" class="icon-defs" aria-hidden="true">
+    <symbol id="icon-logo" viewBox="0 0 24 24"><path d="m12 2.5 9 5.2v8.6l-9 5.2-9-5.2V7.7L12 2.5Z"/><path d="m3 7.7 9 5.2 9-5.2M12 13v8.5m-4.5-16 9 5.2"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5m10.4-2.3A7.5 7.5 0 0 0 6 7m-1.4 7.3A7.5 7.5 0 0 0 18 17"/></symbol>
+    <symbol id="icon-api" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14"/></symbol>
+    <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v1"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="icon-route" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 12h4m6-7h-2a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h2"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s7-3.4 7-10V5l-7-3-7 3v7c0 6.6 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M9 15v-3m5 3V8m5 7V5"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+    <symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 13h8m-8 4h6"/></symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+  </svg>
+
+  <header class="top-header">
+    <div class="title-row">
+      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-logo"/></svg></span>
+      <h1 class="app-title">GPT 蜂群与多账号控制台</h1>
+      <span id="connBadge" class="pill"><span id="connDot" class="status-dot"></span><span id="connText">连接中</span></span>
+    </div>
+    <div class="header-actions">
+      <button id="quickToggleEngineBtn" title="切换外部 Codex / API 蜂群">Codex 引擎</button>
+      <button id="refreshAllBtn"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
+      <button id="letGeminiDispatchBtn" class="btn-primary">让 Gemini 调度</button>
+    </div>
+  </header>
+
+  <section id="liveStatusBar" class="live-status" aria-label="全局实时状态">
+    <div id="liveIdle" class="live-idle">
+      <div id="liveIdleInfo" class="live-idle-info">
+        <strong id="subStatusText" class="truncate">正在同步账号池...</strong>
+        <span id="policyDivider" class="status-divider" hidden>│</span>
+        <span id="policySummaryLine" class="truncate"></span>
+      </div>
+      <button id="jumpToPolicyBtn" class="policy-link">调整策略 →</button>
+    </div>
+    <div id="liveActive" hidden>
+      <h2 class="live-heading"><span class="status-dot busy" aria-hidden="true"></span><span id="liveHeadingText" aria-live="polite"></span></h2>
+      <div id="liveWorkers" class="worker-list"></div>
+    </div>
+  </section>
+
+  <!-- 3 Clean Non-Overlapping Tabs -->
+  <div class="tabs-bar">
+    <button class="tab-btn active" data-tab="tab-pool">账号与接入</button>
+    <button class="tab-btn" data-tab="tab-strategy">调度策略与直连</button>
+    <button class="tab-btn" data-tab="tab-monitor">账本与监控</button>
+  </div>
+
+  <!-- TAB 1: Accounts, Quotas & Onboarding -->
+  <div id="tab-pool" class="tab-pane active">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg>全部账号 Token 统计</div>
+        <div id="aggCountLabel" class="card-meta">已汇总 0/0 个可用账号</div>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">本会话实时总计</div>
+          <div id="kpiSessionTotal" class="kpi-val accent">0</div>
+          <div id="kpiSessionInOut" class="kpi-sub">入 0 · 出 0</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">今日总计</div>
+          <div id="kpiToday" class="kpi-val">0</div>
+          <div class="kpi-sub">本地今日累计</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">7 天总计</div>
+          <div id="kpiWeek" class="kpi-val">0</div>
+          <div class="kpi-sub">近 7 天总计</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">历史累计总计</div>
+          <div id="kpiLife" class="kpi-val">0</div>
+          <div class="kpi-sub">本地会话累计</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Account Slots List -->
+    <div id="slotsContainer"></div>
+
+    <!-- Unified Add Slot / API Card (Merged!) -->
+    <div class="card" id="onboardCard">
+      <div class="card-head" style="margin-bottom:8px;">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新增账号或接入 API</div>
+        <div class="seg-bar">
+          <button type="button" class="seg-btn active" data-subtab="sub-api">官方 / 第三方 API</button>
+          <button type="button" class="seg-btn" data-subtab="sub-oauth">ChatGPT OAuth 槽位</button>
+        </div>
+      </div>
+
+      <!-- Sub-pane A: Official / Third-Party API -->
+      <div id="sub-api" class="sub-pane active">
+        <div class="card-meta">
+          支持 OpenAI 官方及第三方兼容中转（Responses 协议）；Key 仅存本地并通过环境变量注入，不写明文进 config.toml。保存后模型会自动以 <code>模型名-槽位ID</code> 出现在「调度策略」下拉框。
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="apiAuthMode">接入类型</label>
+            <select id="apiAuthMode" style="width:100%;">
+              <option value="custom_api">第三方兼容 API (自定义 Base URL / 中转站)</option>
+              <option value="openai_api">官方 OpenAI API (api.openai.com/v1)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="apiSlotId">槽位 ID (小写字母 / 数字 / 连字符)</label>
+            <input type="text" id="apiSlotId" placeholder="例如: sidruneai 或 openai-api" style="width:100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="apiDisplayName">显示名称</label>
+            <input type="text" id="apiDisplayName" placeholder="例如: sidruneai / 官方 Key" style="width:100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="apiBaseUrl">API Base URL</label>
+            <input type="text" id="apiBaseUrl" placeholder="例如: https://your-relay.com/v1" style="width:100%;" />
+          </div>
+        </div>
+        <div style="margin-top:8px;">
+          <label class="field-label" for="apiKeyInput">API Key <span id="apiKeyHint" class="card-meta"></span></label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="password" id="apiKeyInput" placeholder="sk-..." style="flex:1;" autocomplete="off" />
+            <button id="toggleApiKeyVisBtn" type="button">显示</button>
+            <button id="fetchApiModelsBtn" type="button" class="btn-primary">获取对应模型</button>
+          </div>
+        </div>
+        <div class="form-grid-2" style="margin-top:8px;">
+          <div>
+            <label class="field-label" for="apiFetchedModelSelect">已拉取的模型 (<span id="apiModelsCountLabel">0 个</span>)</label>
+            <select id="apiFetchedModelSelect" style="width:100%;">
+              <option value="">-- 点击「获取对应模型」拉取 --</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="apiModelInput">该槽位默认模型 (点选或手填)</label>
+            <input type="text" id="apiModelInput" placeholder="例如: gpt-6.2-sol" style="width:100%;" />
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button id="saveApiSlotBtn" class="btn-primary">保存并接入此 API 槽位</button>
+          <span id="apiFetchHint" class="card-meta"></span>
+        </div>
+      </div>
+
+      <!-- Sub-pane B: OAuth Multi-Account Slot -->
+      <div id="sub-oauth" class="sub-pane">
+        <div class="card-meta">
+          每个槽位使用独立隔离的 CODEX_HOME 目录，可同时登录多个 ChatGPT Plus / Pro / ProMax 账号；支持不弹本机浏览器的 Copy Link 给指纹浏览器登录。
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="newSlotId">账号 ID (小写字母 / 数字 / 连字符)</label>
+            <input type="text" id="newSlotId" placeholder="例如: pro-slot-2" style="width:100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="newSlotName">显示名称</label>
+            <input type="text" id="newSlotName" placeholder="例如: 主力二号 ProMax" style="width:100%;" />
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="addSlotBtn">仅创建槽位</button>
+          <button id="addAndCopyLinkBtn" class="btn-primary">创建并复制登录链接 (Copy Link)</button>
+          <button id="addAndLoginSlotBtn">创建并拉起浏览器登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: Unified Strategy, Model Routing & Direct Dispatch -->
+  <div id="tab-strategy" class="tab-pane">
+    <div class="card">
+      <div class="card-head" style="margin-bottom:8px;">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-route"/></svg>Model Routing · 模型路由</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-sm" data-preset="balanced">省额平衡（推荐）</button>
+          <button type="button" class="btn-sm" data-preset="economy">极限省钱</button>
+          <button type="button" class="btn-sm" data-preset="max">强力全开</button>
+        </div>
+      </div>
+
+      <!-- Work Model (Left) + Work Thinking Effort (Right) -->
+      <div class="route-group">
+        <div class="route-head">
+          <svg class="icon" aria-hidden="true"><use href="#icon-api"/></svg>
+          <label for="workModelSelect">日常写码模型（WORK）</label>
+        </div>
+        <div class="model-effort-row">
+          <select id="workModelSelect" style="width:100%;"></select>
+          <select id="workEffortSelect" style="width:100%;" title="写码思考强度">
+            <option value="auto">思考: auto (推荐)</option>
+            <option value="low">思考: low</option>
+            <option value="medium">思考: medium</option>
+            <option value="high">思考: high</option>
+            <option value="xhigh">思考: xhigh</option>
+          </select>
+        </div>
+        <div id="workCustomWrap" style="display:none;margin-top:6px;">
+          <input type="text" id="workCustomInput" placeholder="输入自定义写码模型名（将路由到当前默认/最优槽位）" style="width:100%;" />
+        </div>
+      </div>
+
+      <!-- Review Model (Left) + Review Thinking Effort (Right) -->
+      <div class="route-group">
+        <div class="route-head">
+          <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg>
+          <label for="reviewModelSelect">全局终审模型（REVIEW / IQC）</label>
+        </div>
+        <div class="model-effort-row">
+          <select id="reviewModelSelect" style="width:100%;"></select>
+          <select id="reviewEffortSelect" style="width:100%;" title="终审思考强度">
+            <option value="auto">思考: auto (推荐)</option>
+            <option value="low">思考: low</option>
+            <option value="medium">思考: medium</option>
+            <option value="high">思考: high</option>
+            <option value="xhigh">思考: xhigh</option>
+          </select>
+        </div>
+        <div id="reviewCustomWrap" style="display:none;margin-top:6px;">
+          <input type="text" id="reviewCustomInput" placeholder="输入自定义终审模型名（将路由到当前默认/最优槽位）" style="width:100%;" />
+        </div>
+      </div>
+
+      <!-- Speed Tier + Concurrency Cap -->
+      <div class="form-grid-2">
+        <div>
+          <label class="field-label" for="serviceTierSelect">全局速度档位</label>
+          <select id="serviceTierSelect" style="width:100%;">
+            <option value="fast">快速模式 (Fast / priority)</option>
+            <option value="ultrafast">极速模式 (Ultrafast)</option>
+            <option value="default">标准模式 (Default / standard)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="maxParallelSelect">单次并发工蜂上限</label>
+          <select id="maxParallelSelect" style="width:100%;">
+            <option value="0">不限制 (默认)</option>
+            <option value="2">最多 2 路</option>
+            <option value="3">最多 3 路</option>
+            <option value="4">最多 4 路</option>
+            <option value="6">最多 6 路</option>
+            <option value="8">最多 8 路</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Compact Feature Toggles -->
+      <div class="switches-grid">
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="codexEnabledChk" checked />
+          <span>启用外部 Codex / API 蜂群</span>
+        </label>
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="requireStateDocChk" checked />
+          <span>开工前强制校验 STATE.md</span>
+        </label>
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="allowNestedChk" />
+          <span>允许子子递进代理</span>
+        </label>
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="injectGuardrailsChk" checked />
+          <span>强制防幻觉与领地护栏</span>
+        </label>
+      </div>
+
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button id="saveStrategyBtn" class="btn-primary">保存全部策略</button>
+        <button id="resetAutoModelsBtn" type="button">模型恢复跟随槽位默认</button>
+      </div>
+      <div id="strategyActiveNote" class="ok-note">✓ 正在同步当前生效策略...</div>
+    </div>
+
+    <!-- Direct Dispatch Card -->
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg>面板直连派单与连通自检</div>
+      </div>
+      <div class="form-grid-2">
+        <div>
+          <label class="field-label" for="directSlotSelect">目标账号 / API 槽位</label>
+          <select id="directSlotSelect" style="width:100%;">
+            <option value="auto">自动按策略 / 剩余配额最优分配</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="directModeSelect">执行模式</label>
+          <select id="directModeSelect" style="width:100%;">
+            <option value="check">连通性自检 (--check: 回复 GPT 已接通)</option>
+            <option value="work">写代码施工 (work · 需填专属文件领地)</option>
+            <option value="review">独立只读终审 (review · 区分【挡上线】/【建议】)</option>
+            <option value="research">只读联网查资料 (research)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="directWorkspaceInput">工作区目录路径 (自动同步账本绑定目录)</label>
+          <input type="text" id="directWorkspaceInput" placeholder="留空自动沿用『账本与监控』绑定的项目目录" value="" style="width:100%;" />
+        </div>
+        <div>
+          <label class="field-label" for="directOwnedInput">专属可写文件/目录白名单 (逗号分隔，work 必填)</label>
+          <input type="text" id="directOwnedInput" placeholder="例如: src/api/order.ts, src/services/pay" style="width:100%;" />
+        </div>
+      </div>
+      <div style="margin-top:8px;">
+        <label class="field-label" for="directPromptInput">任务指令 / 补充终审要求</label>
+        <textarea id="directPromptInput" rows="3" style="width:100%;" placeholder="自检模式下可留空；写代码或终审模式下输入明确任务目标..."></textarea>
+      </div>
+      <div style="margin-top:10px;display:flex;align-items:center;gap:10px;">
+        <button id="runDirectBtn" class="btn-primary">立即派发执行</button>
+        <span id="directRunHint" class="card-meta"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: Project STATE.md Ledger & Real-time Monitor -->
+  <div id="tab-monitor" class="tab-pane">
+    <!-- Single Source of Truth: Project STATE.md Ledger Card -->
+    <div class="card">
+      <div class="card-head" style="margin-bottom:6px;">
+        <div class="card-title">
+          <svg class="icon" aria-hidden="true"><use href="#icon-file"/></svg>项目状态主账本 (<code>docs/STATE.md</code>)
+          <span id="stateStatusBadge" class="pill">未设置目录</span>
+        </div>
+        <span id="stateMetaStats" class="card-meta">绑定项目目录后可检查主账本</span>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <input type="text" id="stateWorkspaceInput" aria-label="项目根目录" placeholder="输入目标项目根目录绝对路径（例如 D:\Projects\my-app）" style="flex:1;min-width:min(220px, 100%);" />
+        <button id="inspectStateBtn" type="button">绑定并检查</button>
+      </div>
+      <div style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
+        <button id="scanAndInitStateBtn" type="button" class="btn-primary">扫描代码库生成 / 完善 STATE.md</button>
+        <button id="resumeByStateBtn" type="button">仅凭账本续接任务</button>
+        <button id="toggleStatePreviewBtn" type="button">展开预览</button>
+      </div>
+      <pre id="statePreviewBox" class="state-preview"></pre>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg>实时文件领地互斥锁</div>
+        <button id="clearAllLocksBtn" class="btn-sm">强制清空残留锁</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>任务 ID</th>
+              <th>引擎</th>
+              <th>工蜂标识</th>
+              <th>专属可写领地 (owned_paths)</th>
+              <th>只读账本</th>
+              <th>持有时长</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="locksTableBody">
+            <tr><td colspan="7" style="color:var(--text-dim);text-align:center;">当前无活跃文件领地锁</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="taskQueueCard" class="card" tabindex="-1">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg>蜂群任务队列与越界审计记录</div>
+      </div>
+      <div id="tasksFeedContainer">
+        <div style="color:var(--text-dim);text-align:center;padding:14px 0;">暂无蜂群任务记录</div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="system-footer">
+    <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
+    <span class="footer-divider" aria-hidden="true">|</span>
+    <span>v1.2.0</span>
+    <span class="footer-divider" aria-hidden="true">|</span>
+    <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
+  </footer>
+  <div id="toast" class="toast" role="status"></div>
+
+<script>
+(function () {
+/* {{INLINE_JS}} */
+})();
+</script>
+</body>
+</html>

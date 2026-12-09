@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+*.bak
+
+# 构建产物与本地运行数据（账号、Token、日志绝不入库）
+dist/
+*.zip
+*.log
+.venv/
+venv/
+pool_state.json
+.env
+.env.*

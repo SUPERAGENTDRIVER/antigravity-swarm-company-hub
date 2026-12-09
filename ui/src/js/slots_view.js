@@ -1,0 +1,309 @@
+  function renderKpis(sum) {
+    document.getElementById("aggCountLabel").textContent = `已汇总 ${sum.connected_slots}/${sum.total_slots} 个可用账号`;
+    document.getElementById("kpiSessionTotal").textContent = fmtTokens(sum.session_total_tokens);
+    document.getElementById("kpiSessionInOut").textContent = `入 ${fmtTokens(sum.session_in_tokens)} · 出 ${fmtTokens(sum.session_out_tokens)}`;
+    document.getElementById("kpiToday").textContent = fmtTokens(sum.today_tokens);
+    document.getElementById("kpiWeek").textContent = fmtTokens(sum.week_tokens);
+    document.getElementById("kpiLife").textContent = fmtTokens(sum.lifetime_tokens);
+  }
+
+  function renderSlots(slots) {
+    const slotsEl = document.getElementById("slotsContainer");
+    const slotSelect = document.getElementById("directSlotSelect");
+    const prevSel = slotSelect.value;
+    slotSelect.innerHTML = '<option value="auto">自动按策略 / 剩余配额最优分配</option>';
+
+    for (const s of slots) {
+      const isApiSlot = s.auth_mode === "openai_api" || s.auth_mode === "custom_api";
+      const opt = document.createElement("option");
+      opt.value = s.slot_id;
+      if (isApiSlot) {
+        opt.textContent = `${s.display_name} (${s.plan_type || "API"}${s.api_model ? " · " + s.api_model : ""})`;
+      } else {
+        opt.textContent = s.logged_in
+          ? `${s.display_name} (${s.weekly_remaining_pct}% 剩余)`
+          : `${s.display_name} (未登录)`;
+      }
+      slotSelect.appendChild(opt);
+    }
+    if (slots.some(slot => slot.slot_id === prevSel)) slotSelect.value = prevSel;
+    slotsEl.innerHTML = slots.map(renderSlotCard).join("");
+  }
+
+  function syncOAuthCards(slots) {
+    // Authorization completes outside the panel. Refresh only its OAuth card.
+    for (const slot of slots) {
+      const card = document.getElementById(`slot-${slot.slot_id}`);
+      if (!card?.hasAttribute("data-oauth-connected")) continue;
+      if (card.contains(document.activeElement) && document.activeElement?.matches(formControls)) continue;
+      const displayedUrl = card.querySelector(".oauth-link-input")?.value || "";
+      const pendingUrl = slot.logged_in ? "" : slot.pending_auth_url || "";
+      if (card.dataset.oauthConnected !== String(Boolean(slot.logged_in)) || displayedUrl !== pendingUrl) {
+        card.outerHTML = renderSlotCard(slot);
+      }
+    }
+  }
+
+  function renderSlotCard(s) {
+    const isLoggedIn = Boolean(s.logged_in);
+    const isApiSlot = s.auth_mode === "openai_api" || s.auth_mode === "custom_api";
+    const rem = isLoggedIn ? Number(s.weekly_remaining_pct) || 0 : 0;
+    const used = isLoggedIn ? Number(s.weekly_used_pct || 0) : 0;
+    const barWidth = isApiSlot && isLoggedIn ? 100 : Math.max(0, Math.min(100, rem));
+    const titleSuffix = isLoggedIn && s.email ? ` (${esc(s.email)})` : "";
+    let quotaLine;
+    if (isApiSlot) {
+      const modelsCnt = (s.available_models || []).length;
+      quotaLine = `端点 <span class="code-chip">${esc(s.api_base_url || "https://api.openai.com/v1")}</span> · Key <span class="code-chip">${esc(s.api_key_masked || "未设置")}</span> · 可用模型 <strong>${modelsCnt}</strong> 个${isLoggedIn ? " · API 按量计费" : ""}${s.last_error ? ` · <span style="color:var(--red-text);">异常：${esc(s.last_error)}</span>` : ""}`;
+    } else {
+      quotaLine = isLoggedIn
+        ? `${esc(s.email || s.codex_home)} · 周配额剩余 <strong>${rem}%</strong> (已用 ${used}%) · 重置 ${esc(s.weekly_resets_at || "未知")}`
+        : `尚未登录 ChatGPT / Codex 账号 · 目录 <span class="code-chip">${esc(s.codex_home)}</span>`;
+    }
+    const sessTot = Number(s.session_in_tokens || 0) + Number(s.session_out_tokens || 0);
+    const pendingUrl = (!isApiSlot && !isLoggedIn) ? (s.pending_auth_url || "") : "";
+    const apiModelList = Array.from(new Set([s.api_model, ...(s.available_models || [])].filter(Boolean)));
+    const apiModelBarHtml = isApiSlot ? `
+      <div class="api-model-bar">
+        <label class="card-meta" for="slot-model-${esc(s.slot_id)}">默认模型</label>
+        <select id="slot-model-${esc(s.slot_id)}" data-slot-model-select="${esc(s.slot_id)}">
+          ${apiModelList.length
+            ? apiModelList.map(m => `<option value="${esc(m)}" ${m === s.api_model ? "selected" : ""}>${esc(m)}</option>`).join("")
+            : '<option value="">点击「刷新模型」拉取</option>'}
+        </select>
+        <button class="btn-sm" data-slot-act="fetch_models" data-sid="${esc(s.slot_id)}">刷新模型</button>
+        <button class="btn-sm" data-edit-api-slot="${esc(s.slot_id)}">编辑配置</button>
+      </div>
+    ` : "";
+
+    const oauthBoxHtml = pendingUrl ? `
+      <div class="oauth-link-box">
+        <span class="pill pill-blue">等待指纹浏览器授权 · 本地回调 127.0.0.1:1455 已就绪</span>
+        <div class="oauth-link-row">
+          <input type="text" class="oauth-link-input" aria-label="OAuth 登录链接" readonly value="${esc(pendingUrl)}" onclick="this.select()" />
+          <button class="btn-primary" data-copy-url="${esc(pendingUrl)}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>Copy Link</button>
+          <button data-slot-act="cancel_login" data-sid="${esc(s.slot_id)}">取消</button>
+        </div>
+      </div>
+    ` : "";
+    const status = isApiSlot ? (isLoggedIn ? "已接入" : "未配置") : (isLoggedIn ? "已登录" : "未登录");
+
+    return `
+      <div class="slot-card" id="slot-${esc(s.slot_id)}" ${isApiSlot ? "" : `data-oauth-connected="${isLoggedIn}"`}>
+        <div class="slot-top">
+          <span class="slot-icon ${isApiSlot ? "api" : ""}"><svg class="icon" aria-hidden="true"><use href="#icon-${isApiSlot ? "api" : "user"}"/></svg></span>
+          <span class="slot-name">${esc(s.display_name)}${titleSuffix}</span>
+          <span class="pill">${esc(s.plan_type || (isApiSlot ? "API" : "OAuth"))}</span>
+          ${s.is_default ? '<span class="pill">默认</span>' : ""}
+          ${s.active_tasks > 0 ? `<span class="pill pill-amber">运行中 ${s.active_tasks}</span>` : ""}
+          <span class="slot-status"><span class="status-dot ${isLoggedIn ? "online" : ""}" aria-hidden="true"></span>${status}</span>
+        </div>
+        <div class="slot-quota-text">${quotaLine}</div>
+        <div class="progress-track" role="progressbar" aria-label="${isApiSlot ? "API 配置状态" : "周配额剩余"}" aria-valuenow="${barWidth}">
+          <div class="progress-fill" style="width:${barWidth}%"></div>
+        </div>
+        <div class="slot-bottom">
+          <div class="slot-btns">
+            ${!s.is_default ? `<button data-slot-act="set_default" data-sid="${esc(s.slot_id)}">设为默认</button>` : ""}
+            ${isApiSlot
+              ? `<button data-slot-act="refresh" data-sid="${esc(s.slot_id)}">测试连通</button>`
+              : isLoggedIn
+                ? `<button data-slot-act="logout" data-sid="${esc(s.slot_id)}">退出登录</button>`
+                : `<button data-slot-act="login_link" data-sid="${esc(s.slot_id)}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>复制登录链接</button>
+                   <button data-slot-act="login" data-sid="${esc(s.slot_id)}">浏览器登录</button>`}
+            ${isApiSlot ? "" : `<button data-slot-act="refresh" data-sid="${esc(s.slot_id)}">刷新配额</button>`}
+            ${!s.is_builtin_default ? `<button class="btn-danger" data-slot-act="remove" data-sid="${esc(s.slot_id)}">移除槽位</button>` : ""}
+          </div>
+          <div class="slot-metrics">实时 ${fmtTokens(sessTot)} · 7 天 ${fmtTokens(s.week_tokens)} · 今日 ${fmtTokens(s.today_tokens)} · 累计 ${fmtTokens(s.lifetime_tokens)}</div>
+        </div>
+        ${apiModelBarHtml}
+        ${oauthBoxHtml}
+      </div>
+    `;
+  }
+
+  // ---------------- Tab 1: API & OAuth Onboarding ----------------
+  function populateFetchedModelsSelect(models, preferModel) {
+    fetchedApiModelsCache = Array.isArray(models) ? models : [];
+    const sel = document.getElementById("apiFetchedModelSelect");
+    document.getElementById("apiModelsCountLabel").textContent = `${fetchedApiModelsCache.length} 个`;
+    if (!fetchedApiModelsCache.length) {
+      sel.innerHTML = '<option value="">-- 暂未获取到模型，可在右侧手填 --</option>';
+      return;
+    }
+    sel.innerHTML = fetchedApiModelsCache.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    const chosen = (preferModel && fetchedApiModelsCache.includes(preferModel)) ? preferModel : fetchedApiModelsCache[0];
+    sel.value = chosen;
+    document.getElementById("apiModelInput").value = chosen;
+  }
+
+  document.getElementById("apiAuthMode").addEventListener("change", (ev) => {
+    const mode = ev.target.value;
+    const baseInput = document.getElementById("apiBaseUrl");
+    if (mode === "openai_api") {
+      if (!baseInput.value.trim()) baseInput.value = "https://api.openai.com/v1";
+      baseInput.placeholder = "https://api.openai.com/v1";
+    } else {
+      if (baseInput.value.trim() === "https://api.openai.com/v1") baseInput.value = "";
+      baseInput.placeholder = "例如: https://your-relay.com/v1";
+    }
+  });
+
+  document.getElementById("toggleApiKeyVisBtn").addEventListener("click", () => {
+    const inp = document.getElementById("apiKeyInput");
+    const btn = document.getElementById("toggleApiKeyVisBtn");
+    inp.type = inp.type === "password" ? "text" : "password";
+    btn.textContent = inp.type === "password" ? "显示" : "隐藏";
+  });
+
+  document.getElementById("apiFetchedModelSelect").addEventListener("change", (ev) => {
+    if (ev.target.value) document.getElementById("apiModelInput").value = ev.target.value;
+  });
+
+  document.getElementById("fetchApiModelsBtn").addEventListener("click", async () => {
+    const btn = document.getElementById("fetchApiModelsBtn");
+    const hint = document.getElementById("apiFetchHint");
+    const authMode = document.getElementById("apiAuthMode").value;
+    const baseUrl = document.getElementById("apiBaseUrl").value.trim() || (authMode === "openai_api" ? "https://api.openai.com/v1" : "");
+    const apiKey = document.getElementById("apiKeyInput").value.trim();
+    const slotId = document.getElementById("apiSlotId").value.trim().toLowerCase();
+
+    btn.disabled = true;
+    btn.textContent = "拉取中...";
+    hint.textContent = "正在请求 /models 端点...";
+    try {
+      const snap = await callServerTool("app_fetch_api_models", {
+        auth_mode: authMode,
+        base_url: baseUrl,
+        api_key: apiKey,
+        slot_id: slotId
+      });
+      renderDashboard(snap);
+      const op = snap && snap.operation ? snap.operation : {};
+      if (op.ok && Array.isArray(op.models)) {
+        populateFetchedModelsSelect(op.models, document.getElementById("apiModelInput").value.trim());
+        hint.textContent = `✓ 已获取 ${op.models.length} 个模型`;
+      } else {
+        hint.textContent = `⚠️ ${op.error || "获取失败"}`;
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "获取对应模型";
+    }
+  });
+
+  document.getElementById("saveApiSlotBtn").addEventListener("click", async () => {
+    const authMode = document.getElementById("apiAuthMode").value;
+    const slotId = document.getElementById("apiSlotId").value.trim().toLowerCase();
+    const displayName = document.getElementById("apiDisplayName").value.trim();
+    const apiBaseUrl = document.getElementById("apiBaseUrl").value.trim() || (authMode === "openai_api" ? "https://api.openai.com/v1" : "");
+    const apiKey = document.getElementById("apiKeyInput").value.trim();
+    const apiModel = document.getElementById("apiModelInput").value.trim();
+
+    if (!slotId) {
+      showToast("请填写槽位 ID（如 sidruneai 或 openai-api）");
+      return;
+    }
+    const payload = {
+      slot_id: slotId,
+      display_name: displayName,
+      auth_mode: authMode,
+      api_base_url: apiBaseUrl,
+      api_key: apiKey,
+      api_model: apiModel
+    };
+    if (fetchedApiModelsCache.length) payload.available_models = fetchedApiModelsCache;
+    const snap = await callServerTool("app_save_api_slot", payload);
+    renderDashboard(snap, { syncControls: true });
+    if (snap && snap.operation && snap.operation.ok) {
+      document.getElementById("apiKeyInput").value = "";
+      document.getElementById("apiKeyHint").textContent = "（已保存，再次编辑留空即可沿用）";
+    }
+  });
+
+  async function handleAddOAuthSlot(loginMode) {
+    const sid = document.getElementById("newSlotId").value.trim().toLowerCase();
+    const sname = document.getElementById("newSlotName").value.trim();
+    if (!sid) {
+      showToast("请先填写账号槽位 ID（如 pro-slot-2）");
+      return;
+    }
+    let snap = await callServerTool("app_manage_slot", { action: "add", slot_id: sid, display_name: sname });
+    document.getElementById("newSlotId").value = "";
+    document.getElementById("newSlotName").value = "";
+    if (loginMode && !(snap.operation && snap.operation.error)) {
+      snap = await callServerTool("app_manage_slot", { action: loginMode, slot_id: sid });
+    }
+    renderDashboard(snap, { syncControls: true });
+    if (snap && snap.operation && snap.operation.auth_url) {
+      const copied = await copyText(snap.operation.auth_url);
+      if (copied) showToast("✓ OAuth 登录链接已复制到剪贴板，请粘贴到指纹浏览器打开");
+    }
+  }
+
+  document.getElementById("addSlotBtn").addEventListener("click", () => handleAddOAuthSlot(""));
+  document.getElementById("addAndCopyLinkBtn").addEventListener("click", () => handleAddOAuthSlot("login_link"));
+  document.getElementById("addAndLoginSlotBtn").addEventListener("click", () => handleAddOAuthSlot("login"));
+
+  // ---------------- Slot List Interactions ----------------
+  document.getElementById("slotsContainer").addEventListener("change", async (ev) => {
+    const sel = ev.target.closest("select[data-slot-model-select]");
+    if (!sel || !sel.value) return;
+    const snap = await callServerTool("app_manage_slot", {
+      action: "update_model",
+      slot_id: sel.dataset.slotModelSelect,
+      model: sel.value
+    });
+    renderDashboard(snap, { syncControls: true });
+  });
+
+  document.getElementById("slotsContainer").addEventListener("click", async (ev) => {
+    const editBtn = ev.target.closest("button[data-edit-api-slot]");
+    if (editBtn) {
+      const sid = editBtn.dataset.editApiSlot;
+      const slot = latestSnapshot && (latestSnapshot.slots || []).find(x => x.slot_id === sid);
+      if (slot) {
+        switchSubTab("sub-api");
+        document.getElementById("apiAuthMode").value = slot.auth_mode === "openai_api" ? "openai_api" : "custom_api";
+        document.getElementById("apiSlotId").value = slot.slot_id;
+        document.getElementById("apiDisplayName").value = slot.display_name || "";
+        document.getElementById("apiBaseUrl").value = slot.api_base_url || "";
+        document.getElementById("apiKeyInput").value = "";
+        document.getElementById("apiKeyHint").textContent = slot.has_api_key ? `（已存 ${slot.api_key_masked}，留空沿用）` : "";
+        populateFetchedModelsSelect(slot.available_models || [], slot.api_model || "");
+        if (slot.api_model) document.getElementById("apiModelInput").value = slot.api_model;
+        document.getElementById("onboardCard").scrollIntoView({ behavior: "smooth", block: "center" });
+        showToast(`已载入槽位 '${slot.display_name}' 到下方配置区`);
+      }
+      return;
+    }
+    const copyBtn = ev.target.closest("button[data-copy-url]");
+    if (copyBtn) {
+      const ok = await copyText(copyBtn.dataset.copyUrl);
+      showToast(ok ? "✓ OAuth 登录链接已复制到剪贴板，请粘贴到指纹浏览器打开" : "请点击左侧输入框按 Ctrl+C 复制");
+      return;
+    }
+    const btn = ev.target.closest("button[data-slot-act]");
+    if (!btn) return;
+    const act = btn.dataset.slotAct;
+    const sid = btn.dataset.sid;
+    const originalContent = btn.innerHTML;
+    if (act === "login_link" || act === "login") {
+      btn.disabled = true;
+      btn.textContent = "生成链接中...";
+    }
+    try {
+      const snap = await callServerTool("app_manage_slot", { action: act, slot_id: sid });
+      renderDashboard(snap, { syncControls: true });
+      if (snap && snap.operation && snap.operation.auth_url) {
+        const ok = await copyText(snap.operation.auth_url);
+        showToast(ok
+          ? "✓ OAuth 登录链接已复制到剪贴板（未弹本机浏览器），请粘贴到指纹浏览器打开"
+          : "已生成登录链接，请点下方『Copy Link』复制");
+      }
+    } finally {
+      btn.disabled = false;
+      if (act === "login_link" || act === "login") btn.innerHTML = originalContent;
+    }
+  });
+

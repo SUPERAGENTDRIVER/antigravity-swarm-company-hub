@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "gpt-swarm-hub": {
+      "command": "python",
+      "args": [
+        "${PLUGIN_ROOT}/server/mcp_server.py"
+      ],
+      "env": {
+        "SWARM_PLUGIN_ROOT": "${PLUGIN_ROOT}",
+        "SWARM_DATA_DIR": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

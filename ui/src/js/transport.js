@@ -1,0 +1,204 @@
+  // ---------------- Transport Layer: SEP-1865 MCP App -> Local HTTP ----------------
+  let transportMode = "detecting";
+  let rpcSeq = 1;
+  const pendingRpc = new Map();
+  let latestSnapshot = null;
+  let fetchedApiModelsCache = [];
+  let dashboardControlsReady = false;
+  let editedBeforeFirstSync = false;
+  const formControls = "input, select, textarea";
+
+  function trackEarlyEdit(event) {
+    if (!dashboardControlsReady && event.target.matches(formControls)) editedBeforeFirstSync = true;
+  }
+  document.addEventListener("input", trackEarlyEdit);
+  document.addEventListener("change", trackEarlyEdit);
+
+  function makeEmptyState(reason) {
+    return {
+      codex_binary: "",
+      codex_installed: false,
+      settings: {
+        codex_enabled: true,
+        service_tier: "fast",
+        work_model: "",
+        work_slot_id: "",
+        work_reasoning_effort: "auto",
+        review_model: "",
+        review_slot_id: "",
+        review_reasoning_effort: "auto",
+        use_cli_default_model: true,
+        reasoning_effort: "auto",
+        max_parallel_workers: 0,
+        allow_nested_subagents: false,
+        inject_guardrails: true
+      },
+      summary: {
+        total_slots: 0,
+        connected_slots: 0,
+        active_tasks: 0,
+        session_total_tokens: 0,
+        session_in_tokens: 0,
+        session_out_tokens: 0,
+        today_tokens: 0,
+        week_tokens: 0,
+        lifetime_tokens: 0
+      },
+      slots: [],
+      model_options: [],
+      locks: [],
+      tasks: [],
+      operation: reason ? { ok: false, error: reason } : undefined
+    };
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => { el.style.display = "none"; }, 3400);
+  }
+
+  function fmtTokens(n) {
+    const num = Number(n || 0);
+    if (num >= 1e9) return (num / 1e9).toFixed(2) + "B";
+    if (num >= 1e6) return (num / 1e6).toFixed(2) + "M";
+    if (num >= 1e3) return (num / 1e3).toFixed(1) + "K";
+    return String(num);
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function copyText(text) {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  window.addEventListener("message", (ev) => {
+    const data = ev.data;
+    if (!data || typeof data !== "object") return;
+    if (data.id != null && data.method === "ping") {
+      window.parent.postMessage({ jsonrpc: "2.0", id: data.id, result: {} }, "*");
+    } else if (data.id && pendingRpc.has(data.id)) {
+      const { resolve, reject } = pendingRpc.get(data.id);
+      pendingRpc.delete(data.id);
+      if (data.error) reject(new Error(data.error.message || "RPC Error"));
+      else resolve(data.result);
+    } else if (data.method === "ui/notifications/tool-result" && data.params) {
+      transportMode = "mcp_app";
+      const sc = data.params.structuredContent;
+      if (sc && sc.summary) renderDashboard(sc);
+    }
+  });
+
+  function sendPostMessageRpc(method, params, timeoutMs = 5000) {
+    return new Promise((resolve, reject) => {
+      if (window.parent === window) {
+        reject(new Error("Not in iframe"));
+        return;
+      }
+      const id = rpcSeq++;
+      const timer = setTimeout(() => {
+        pendingRpc.delete(id);
+        reject(new Error("MCP App handshake timeout"));
+      }, timeoutMs);
+      pendingRpc.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val); },
+        reject: (err) => { clearTimeout(timer); reject(err); }
+      });
+      window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+    });
+  }
+
+  async function initTransport() {
+    if (window.parent !== window) {
+      try {
+        await sendPostMessageRpc("ui/initialize", {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "gpt-swarm-console", version: "1.2.0" },
+          appCapabilities: { availableDisplayModes: ["inline"] }
+        }, 5000);
+        window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+        transportMode = "mcp_app";
+        try {
+          const res = await callServerTool("app_get_dashboard", {});
+          if (res && res.summary) renderDashboard(res);
+        } catch (_) {
+          if (!latestSnapshot) {
+            document.getElementById("subStatusText").textContent = "已连接宿主，正在等待面板数据（可点右上角『刷新全部』重试）...";
+          }
+        }
+        scheduleDashboardPoll();
+        return;
+      } catch (err) {
+        transportMode = "disconnected";
+        renderDashboard(makeEmptyState("未能与 Antigravity MCP 宿主完成握手：" + (err && err.message ? err.message : "超时")));
+        return;
+      }
+    }
+
+    if (location.protocol.startsWith("http")) {
+      try {
+        const resp = await fetch("/api/tool", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "app_get_dashboard", arguments: {} })
+        });
+        if (resp.ok) {
+          const json = await resp.json();
+          transportMode = "http";
+          renderDashboard(json.structuredContent);
+          scheduleDashboardPoll();
+          return;
+        }
+      } catch (_) {}
+    }
+
+    transportMode = "disconnected";
+    renderDashboard(makeEmptyState("当前未连接 MCP 或本地控制台服务，请通过 Antigravity 或 install.py --preview 打开。"));
+  }
+
+  async function callServerTool(name, args) {
+    if (transportMode === "mcp_app") {
+      const res = await sendPostMessageRpc("tools/call", { name, arguments: args || {} }, 30000);
+      if (res && res.structuredContent) return res.structuredContent;
+      return res;
+    }
+    if (transportMode === "http") {
+      const resp = await fetch("/api/tool", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, arguments: args || {} })
+      });
+      const json = await resp.json();
+      return json.structuredContent || json;
+    }
+    showToast("⚠️ 当前未连接后端服务，无法执行操作");
+    return latestSnapshot || makeEmptyState("未连接后端服务");
+  }

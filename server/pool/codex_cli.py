@@ -1,0 +1,384 @@
+"""Codex CLI discovery, account quota inspection, and slot refresh helpers."""
+
+from __future__ import annotations
+
+import base64
+import concurrent.futures
+import datetime as dt
+import glob
+import json
+import os
+import platform
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .models import _normalize_api_base_url, _extract_host, AccountSlot
+
+
+def discover_codex_binary() -> Optional[str]:
+    """Locate the local OpenAI Codex CLI executable across macOS, Windows, and Linux."""
+    env_bin = os.environ.get("CODEX_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
+        return env_bin
+
+    which_bin = shutil.which("codex")
+    if which_bin:
+        return which_bin
+
+    home = Path.home()
+    candidates: List[Path] = [
+        # macOS ChatGPT Desktop embedded Codex binary
+        Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+        home / "Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        # Homebrew / npm common locations on macOS & Linux
+        Path("/opt/homebrew/bin/codex"),
+        Path("/usr/local/bin/codex"),
+        home / ".npm-global/bin/codex",
+        home / ".local/bin/codex",
+        home / ".codex/.sandbox-bin/codex",
+        home / ".codex/.sandbox-bin/codex.exe",
+    ]
+
+    if platform.system() == "Windows":
+        appdata = os.environ.get("APPDATA", "")
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        if appdata:
+            candidates.append(Path(appdata) / "npm" / "codex.cmd")
+            candidates.append(Path(appdata) / "npm" / "codex.exe")
+        if localappdata:
+            candidates.append(Path(localappdata) / "Microsoft" / "WindowsApps" / "codex.exe")
+            win_pkgs = glob.glob(os.path.join(localappdata, "Packages", "OpenAI.Codex*", "**", "codex.exe"), recursive=True)
+            for p in win_pkgs:
+                candidates.append(Path(p))
+
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
+def _decode_jwt_email_and_plan(auth_file: Path) -> Tuple[Optional[str], Optional[str]]:
+    """Extract account email and plan hint locally from $CODEX_HOME/auth.json if present."""
+    if not auth_file.is_file():
+        return None, None
+    try:
+        raw = json.loads(auth_file.read_text(encoding="utf-8"))
+    except Exception:
+        return None, None
+
+    email = raw.get("email") or raw.get("user", {}).get("email")
+    plan = raw.get("plan_type") or raw.get("planType")
+
+    tokens = raw.get("tokens", {}) if isinstance(raw.get("tokens"), dict) else {}
+    for key in ("id_token", "access_token"):
+        tok = tokens.get(key) or raw.get(key)
+        if not isinstance(tok, str) or tok.count(".") < 2:
+            continue
+        try:
+            payload_b64 = tok.split(".")[1]
+            padding = "=" * (-len(payload_b64) % 4)
+            decoded = json.loads(base64.urlsafe_b64decode(payload_b64 + padding).decode("utf-8", errors="ignore"))
+            if not email:
+                email = decoded.get("email") or decoded.get("https://api.openai.com/profile", {}).get("email")
+            auth_claim = decoded.get("https://api.openai.com/auth", {})
+            if isinstance(auth_claim, dict) and not plan:
+                plan = auth_claim.get("chatgpt_plan_type")
+        except Exception:
+            continue
+
+    return email, (str(plan).upper() if plan else None)
+
+
+def _format_reset_ts(resets_at: Any) -> str:
+    if resets_at is None or resets_at == "":
+        return "未知"
+    try:
+        if isinstance(resets_at, (int, float)):
+            ts = float(resets_at)
+            if ts > 1e12:
+                ts /= 1000.0
+            return dt.datetime.fromtimestamp(ts).strftime("%Y/%m/%d %H:%M:%S")
+        s = str(resets_at).strip()
+        if s.isdigit():
+            return dt.datetime.fromtimestamp(float(s)).strftime("%Y/%m/%d %H:%M:%S")
+        parsed = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return parsed.astimezone().strftime("%Y/%m/%d %H:%M:%S")
+    except Exception:
+        return str(resets_at)
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    try:
+        if proc.stdin:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+        if platform.system() == "Windows":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except Exception:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+class CodexCliMixin:
+
+
+
+    def _query_app_server_quota(self, codex_bin: str, slot: AccountSlot) -> Dict[str, Any]:
+        """Speak JSON-RPC over stdio to `codex app-server` to read live account & 7-day quota."""
+        Path(slot.codex_home).mkdir(parents=True, exist_ok=True)
+        env = self._slot_env(slot)
+
+        try:
+            proc = subprocess.Popen(
+                [codex_bin, "app-server"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"无法启动 codex app-server: {exc}"}
+
+        responses: Dict[int, Any] = {}
+
+        def _reader() -> None:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                    if isinstance(msg, dict) and "id" in msg:
+                        responses[int(msg["id"])] = msg
+                except Exception:
+                    continue
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+
+        def _send(obj: Dict[str, Any]) -> None:
+            if proc.stdin:
+                proc.stdin.write(json.dumps(obj) + "\n")
+                proc.stdin.flush()
+
+        try:
+            _send(
+                {
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "clientInfo": {"name": "swarm-company-hub", "version": "1.2.0"},
+                        "capabilities": {},
+                    },
+                }
+            )
+            deadline = time.time() + 5.0
+            while 1 not in responses and time.time() < deadline:
+                time.sleep(0.05)
+
+            _send({"method": "initialized", "params": {}})
+            _send({"id": 2, "method": "account/read", "params": {}})
+            _send({"id": 3, "method": "account/rateLimits/read", "params": {}})
+
+            deadline2 = time.time() + 6.0
+            while (2 not in responses or 3 not in responses) and time.time() < deadline2:
+                time.sleep(0.05)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+        return {
+            "ok": True,
+            "account_msg": responses.get(2, {}),
+            "limits_msg": responses.get(3, {}),
+        }
+
+
+    def refresh_slot(self, slot_id: str) -> Dict[str, Any]:
+        with self._mutex:
+            slot = self.slots.get(slot_id)
+        if not slot:
+            return {"ok": False, "error": f"槽位不存在: {slot_id}"}
+
+        Path(slot.codex_home).mkdir(parents=True, exist_ok=True)
+        today_tok, week_tok, life_tok = self._scan_slot_token_history(slot)
+
+        # API Slots (Official OpenAI API / Third-Party OpenAI-compatible API)
+        if slot.auth_mode in ("openai_api", "custom_api"):
+            has_key = bool(slot.api_key.strip())
+            norm_base = _normalize_api_base_url(slot.api_base_url, slot.auth_mode)
+            host = _extract_host(norm_base) if norm_base else ""
+            probe_err = ""
+            if has_key and norm_base:
+                res = self.fetch_api_models(
+                    base_url=norm_base,
+                    api_key=slot.api_key,
+                    auth_mode=slot.auth_mode,
+                    slot_id=slot_id,
+                )
+                if not res.get("ok"):
+                    probe_err = str(res.get("error") or "")
+            with self._mutex:
+                slot.logged_in = has_key and bool(norm_base)
+                slot.email = host
+                slot.plan_type = (
+                    ("OPENAI API" if slot.auth_mode == "openai_api" else "第三方 API")
+                    if slot.logged_in
+                    else "未配置 Key"
+                )
+                slot.weekly_used_pct = 0.0
+                slot.weekly_remaining_pct = 100.0 if slot.logged_in else 0.0
+                slot.weekly_resets_at = "API 按量计费" if slot.logged_in else "未配置"
+                slot.today_tokens = today_tok + slot.session_in_tokens + slot.session_out_tokens
+                slot.week_tokens = week_tok + slot.session_in_tokens + slot.session_out_tokens
+                slot.lifetime_tokens = life_tok + slot.session_in_tokens + slot.session_out_tokens
+                slot.last_checked_at = time.time()
+                slot.last_error = probe_err
+                if slot.logged_in:
+                    self._write_slot_api_config(slot)
+                self._save_state()
+                return {
+                    "ok": not bool(probe_err),
+                    "error": probe_err if probe_err else "",
+                    "message": f"API 槽位 '{slot.display_name}' 已刷新（可用模型 {len(slot.available_models)} 个）" if not probe_err else "",
+                }
+
+        auth_file = Path(slot.codex_home) / "auth.json"
+        jwt_email, jwt_plan = _decode_jwt_email_and_plan(auth_file)
+
+        codex_bin = discover_codex_binary()
+        logged_in = auth_file.is_file()
+        email = jwt_email or slot.email
+        plan_type = jwt_plan or slot.plan_type or "PRO"
+        weekly_used = slot.weekly_used_pct
+        weekly_reset = slot.weekly_resets_at
+        five_h_used = slot.five_hour_used_pct
+        five_h_reset = slot.five_hour_resets_at
+        last_err = ""
+
+        if codex_bin:
+            # Quick login status probe if auth.json isn't obvious
+            try:
+                st_proc = subprocess.run(
+                    [codex_bin, "login", "status"],
+                    env=self._slot_env(slot),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if st_proc.returncode == 0:
+                    logged_in = True
+            except Exception:
+                pass
+
+            if logged_in:
+                rpc = self._query_app_server_quota(codex_bin, slot)
+                if rpc.get("ok"):
+                    acc_res = (rpc.get("account_msg") or {}).get("result") or {}
+                    account_obj = acc_res.get("account") if isinstance(acc_res, dict) else {}
+                    if isinstance(account_obj, dict):
+                        email = account_obj.get("email") or email
+                        pt = account_obj.get("planType") or account_obj.get("type")
+                        if pt:
+                            plan_type = str(pt).upper()
+
+                    lim_res = (rpc.get("limits_msg") or {}).get("result") or {}
+                    rl = lim_res.get("rateLimits") if isinstance(lim_res, dict) else None
+                    if not isinstance(rl, dict) and isinstance(lim_res, dict):
+                        by_id = lim_res.get("rateLimitsByLimitId") or {}
+                        if isinstance(by_id, dict):
+                            rl = by_id.get("codex") or next(iter(by_id.values()), None)
+
+                    if isinstance(rl, dict):
+                        if rl.get("planType"):
+                            plan_type = str(rl["planType"]).upper()
+                        buckets = [b for b in (rl.get("primary"), rl.get("secondary")) if isinstance(b, dict)]
+                        for b in buckets:
+                            mins = int(b.get("windowDurationMins") or 0)
+                            used = float(b.get("usedPercent") or 0.0)
+                            rst = _format_reset_ts(b.get("resetsAt"))
+                            if mins >= 1440 or len(buckets) == 1:
+                                weekly_used = max(0.0, min(100.0, used))
+                                weekly_reset = rst
+                            elif mins > 0:
+                                five_h_used = max(0.0, min(100.0, used))
+                                five_h_reset = rst
+                else:
+                    last_err = str(rpc.get("error") or "")
+        else:
+            last_err = "未检测到本机 Codex 可执行文件（仍可使用纯 Antigravity 原生蜂群模式）"
+
+        with self._mutex:
+            slot.logged_in = logged_in
+            if logged_in:
+                slot.email = email or ""
+                slot.plan_type = plan_type or "PRO"
+                slot.weekly_used_pct = round(weekly_used, 1)
+                slot.weekly_remaining_pct = round(max(0.0, 100.0 - weekly_used), 1)
+                slot.weekly_resets_at = weekly_reset or "待刷新"
+                slot.five_hour_used_pct = round(five_h_used, 1) if five_h_used is not None else None
+                slot.five_hour_resets_at = five_h_reset
+            else:
+                slot.email = ""
+                slot.plan_type = "未登录"
+                slot.weekly_used_pct = 0.0
+                slot.weekly_remaining_pct = 0.0
+                slot.weekly_resets_at = "未登录"
+                slot.five_hour_used_pct = None
+                slot.five_hour_resets_at = ""
+            slot.today_tokens = today_tok + slot.session_in_tokens + slot.session_out_tokens
+            slot.week_tokens = week_tok + slot.session_in_tokens + slot.session_out_tokens
+            slot.lifetime_tokens = life_tok + slot.session_in_tokens + slot.session_out_tokens
+            slot.last_checked_at = time.time()
+            slot.last_error = last_err
+            self._save_state()
+            return {"ok": True, "slot": asdict(slot)}
+
+
+    def refresh_all_slots(self) -> Dict[str, Any]:
+        with self._mutex:
+            sids = list(self.slots.keys())
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(6, len(sids)))) as pool:
+            list(pool.map(self.refresh_slot, sids))
+        return self.get_dashboard_snapshot()
+
+
+    @staticmethod
+    def _kill_process_tree(proc: subprocess.Popen) -> None:
+        _kill_process_tree(proc)

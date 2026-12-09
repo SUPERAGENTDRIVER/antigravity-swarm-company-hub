@@ -1,0 +1,2094 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>GPT 蜂群与多账号控制台</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg-root: #09090B;
+    --bg-panel: #111114;
+    --bg-card: #141418;
+    --bg-sub: #0C0C0E;
+    --border: #27272A;
+    --border-hover: #3F3F46;
+    --text-main: #FAFAFA;
+    --text-sec: #A1A1AA;
+    --text-dim: #71717A;
+    --blue: #3B82F6;
+    --blue-hover: #2563EB;
+    --green: #22C55E;
+    --amber: #F59E0B;
+    --red: #EF4444;
+    --red-text: #F87171;
+    --blue-text: #93C5FD;
+    --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+
+  body {
+    max-width: 1320px;
+    min-height: 100vh;
+    margin: 0 auto;
+    padding: 16px clamp(10px, 3vw, 30px) 12px;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-root);
+    color: var(--text-main);
+    font: 13px/1.5 Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  .icon {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vertical-align: middle;
+  }
+  .icon-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 7px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 550;
+    color: var(--text-sec);
+    background: var(--bg-card);
+  }
+  .pill-green { background: #102018; border-color: #1D3929; color: #86EFAC; }
+  .pill-amber { background: #241B10; border-color: #3A2914; color: var(--amber); }
+  .pill-red { background: #251419; border-color: #43232A; color: var(--red-text); }
+  .pill-blue { background: #131D2E; border-color: #223450; color: var(--blue-text); }
+
+  .status-dot {
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-dim);
+  }
+  .status-dot.online { background: var(--green); }
+  .status-dot.busy { background: var(--blue); }
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 29px;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-card);
+    color: var(--text-main);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 550;
+    cursor: pointer;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  button:hover { background: #1D1D21; border-color: var(--border-hover); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+  .btn-primary { background: var(--blue); border-color: var(--blue); color: #09090B; font-weight: 650; }
+  .btn-primary:hover { background: var(--blue-hover); border-color: var(--blue-hover); color: #fff; }
+  .btn-danger { color: var(--red-text); }
+  .btn-danger:hover { background: #251419; border-color: #5B292F; }
+  .btn-sm { min-height: 26px; padding: 3px 8px; font-size: 11px; }
+  .live-heading .status-dot {
+    width: 8px;
+    height: 8px;
+    animation: live-pulse 1.8s ease-out infinite;
+  }
+  @keyframes live-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 #3B82F644; }
+    65% { box-shadow: 0 0 0 5px #3B82F600; }
+  }
+
+  input[type="text"], input[type="password"], select, textarea {
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    background: var(--bg-sub);
+    color: var(--text-main);
+    font: inherit;
+    font-size: 12px;
+  }
+  input:hover, select:hover, textarea:hover { border-color: var(--border-hover); }
+  textarea { resize: vertical; }
+  .chk-item { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12px; }
+  .chk-item input {
+    appearance: none;
+    position: relative;
+    flex: 0 0 30px;
+    width: 30px;
+    height: 17px;
+    border: 1px solid var(--border-hover);
+    border-radius: 10px;
+    background: var(--bg-card);
+    cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+  .chk-item input::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--text-sec);
+    transition: transform .15s;
+  }
+  .chk-item input:checked { background: var(--blue-hover); border-color: var(--blue-hover); }
+  .chk-item input:checked::before { transform: translateX(13px); background: var(--text-main); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  th { background: var(--bg-sub); color: var(--text-sec); font-size: 11px; }
+  tr:last-child td { border-bottom: 0; }
+  .code-chip {
+    display: inline-block;
+    margin: 1px 3px 1px 0;
+    padding: 1px 5px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-card);
+    color: var(--text-sec);
+    font: 11px/1.5 var(--mono);
+    overflow-wrap: anywhere;
+  }
+
+  .top-header, .title-row, .header-actions,
+  .card-head, .card-title, .route-head,
+  .slot-top, .slot-bottom, .slot-btns,
+  .oauth-link-row, .api-model-bar, .worker-head, .worker-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .top-header {
+    justify-content: space-between;
+    gap: 12px 18px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .title-row { gap: 8px 10px; }
+  .app-title { font-size: 15px; font-weight: 650; }
+  .brand-mark {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--border-hover);
+    border-radius: 8px;
+    background: var(--bg-card);
+  }
+  .brand-mark .icon { width: 19px; height: 19px; }
+
+  .live-status {
+    margin-top: 14px;
+    padding: 9px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-panel);
+  }
+  .live-idle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .live-idle-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    color: var(--text-sec);
+  }
+  .live-idle-info strong { flex: 0 1 auto; max-width: 53%; color: var(--text-main); font-weight: 600; }
+  .live-idle-info .status-divider { color: var(--text-dim); }
+  .live-idle-info .truncate { min-width: 0; }
+  .live-idle-info:has(.status-divider[hidden]) strong { max-width: none; }
+  .policy-link {
+    flex: 0 0 auto;
+    min-height: 22px;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    color: var(--blue-text);
+  }
+  .policy-link:hover { background: transparent; color: var(--text-main); }
+
+  .live-status.is-busy {
+    border-color: #315EA4;
+    box-shadow: 0 0 18px #3B82F61A, inset 0 1px #3B82F62E;
+  }
+  .live-heading {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin: 1px 0 9px;
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .worker-list {
+    display: grid;
+    gap: 6px;
+    max-height: 248px;
+    overflow-y: auto;
+  }
+  .worker-row {
+    min-width: 0;
+    padding: 7px 9px;
+    background: var(--bg-sub);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .worker-head { justify-content: space-between; gap: 5px 10px; }
+  .worker-info { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+  .worker-info strong { font-size: 12px; }
+  .worker-meta { color: var(--text-sec); font-size: 11px; }
+  .worker-actions { gap: 6px; }
+  .elapsed {
+    color: var(--blue-text);
+    font: 11px/1.5 var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .log-tail {
+    margin-top: 5px;
+    color: var(--text-sec);
+    font: 11px/1.5 var(--mono);
+  }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .tabs-bar {
+    display: flex;
+    gap: clamp(8px, 3vw, 24px);
+    margin-top: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab-btn {
+    padding: 10px 2px 9px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-sec);
+  }
+  .tab-btn:hover { background: transparent; color: var(--text-main); }
+  .tab-btn.active { color: var(--text-main); border-bottom-color: var(--blue); }
+  .tab-pane { display: none; margin-top: 12px; }
+  .tab-pane.active { display: block; }
+
+  .card, .slot-card {
+    margin-bottom: 10px;
+    padding: clamp(10px, 2vw, 15px);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--bg-panel);
+  }
+  .card-head { justify-content: space-between; margin-bottom: 10px; }
+  .card-title { font-size: 13px; font-weight: 650; gap: 6px; }
+  .card-title .icon, .route-head .icon { color: var(--text-sec); }
+  .card-meta { color: var(--text-sec); font-size: 11px; }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kpi-box {
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-card);
+  }
+  .kpi-label, .kpi-sub { color: var(--text-sec); font-size: 11px; }
+  .kpi-val {
+    margin: 2px 0;
+    color: var(--text-main);
+    font-size: 22px;
+    font-weight: 650;
+    line-height: 1.2;
+    letter-spacing: -.025em;
+  }
+  .kpi-val, .kpi-sub, .slot-metrics, .slot-quota-text, .system-footer {
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-val.accent { color: var(--blue-text); }
+
+  .slot-top { margin-bottom: 7px; }
+  .slot-icon {
+    display: grid;
+    place-items: center;
+    flex: 0 0 34px;
+    height: 34px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-sub);
+    color: var(--text-sec);
+  }
+  .slot-icon .icon { width: 17px; height: 17px; }
+  .slot-icon.api { color: var(--blue-text); }
+  .slot-name { font-weight: 650; overflow-wrap: anywhere; }
+  .slot-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    color: var(--text-sec);
+    font-size: 11px;
+  }
+  .slot-quota-text, .slot-metrics { color: var(--text-sec); font-size: 11px; overflow-wrap: anywhere; }
+  .progress-track {
+    height: 4px;
+    margin: 7px 0 10px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--border);
+  }
+  .progress-fill { height: 100%; border-radius: inherit; background: var(--blue); }
+  .slot-bottom { justify-content: space-between; }
+  .slot-btns { gap: 5px; }
+  .slot-btns button { min-height: 26px; padding: 3px 8px; font-size: 11px; }
+  .api-model-bar, .oauth-link-box {
+    margin-top: 9px;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-sub);
+  }
+  .oauth-link-box { border-color: #223450; }
+  .oauth-link-row { margin-top: 6px; }
+  .oauth-link-row .oauth-link-input, #apiKeyInput { min-width: 0; flex: 1; }
+  .oauth-link-row .oauth-link-input { font-family: var(--mono); color: var(--blue-text); }
+  .api-model-bar select { flex: 1 1 160px; max-width: 340px; }
+
+  .seg-bar {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-sub);
+  }
+  .seg-btn { min-height: 25px; padding: 3px 8px; border-color: transparent; background: transparent; color: var(--text-sec); }
+  .seg-btn.active { color: var(--text-main); background: var(--bg-card); border-color: var(--border); }
+  .sub-pane { display: none; }
+  .sub-pane.active { display: block; }
+  .form-grid-2, .model-effort-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .form-grid-2 { margin-top: 8px; }
+  .model-effort-row { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .field-label { display: block; margin-bottom: 4px; color: var(--text-sec); font-size: 11px; }
+  .route-group, .switches-grid {
+    padding: 9px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-sub);
+  }
+  .route-group { margin-bottom: 8px; }
+  .route-head { margin-bottom: 6px; gap: 6px; font-size: 12px; font-weight: 600; }
+  .switches-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px 12px;
+    margin-top: 8px;
+  }
+  .ok-note { margin-top: 8px; color: var(--text-sec); font-size: 11px; overflow-wrap: anywhere; }
+
+  .table-wrap { overflow-x: auto; }
+  .task-box {
+    margin-bottom: 6px;
+    padding: 9px 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-sub);
+    overflow-wrap: anywhere;
+  }
+  .task-box:last-child { margin-bottom: 0; }
+  .state-preview {
+    display: none;
+    max-height: 300px;
+    overflow-y: auto;
+    margin-top: 8px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-sub);
+    color: var(--text-sec);
+    font: 11px/1.55 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .system-footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 9px;
+    margin-top: auto;
+    padding: 10px 0 0;
+    border-top: 1px solid var(--border);
+    color: var(--text-sec);
+    font: 11px/1.5 var(--mono);
+  }
+  .system-state { display: inline-flex; align-items: center; gap: 6px; }
+  .footer-divider { color: var(--text-dim); }
+  .toast {
+    display: none;
+    position: fixed;
+    z-index: 10;
+    right: 12px;
+    bottom: 12px;
+    max-width: min(380px, calc(100vw - 24px));
+    padding: 8px 12px;
+    border: 1px solid var(--border-hover);
+    border-radius: 7px;
+    background: var(--bg-card);
+    box-shadow: 0 8px 24px #0008;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 560px) {
+    .form-grid-2 { grid-template-columns: minmax(0, 1fr); }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 339px) {
+    .model-effort-row, .switches-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before { animation: none !important; transition: none !important; }
+  }
+
+</style>
+</head>
+<body>
+
+  <svg xmlns="http://www.w3.org/2000/svg" class="icon-defs" aria-hidden="true">
+    <symbol id="icon-logo" viewBox="0 0 24 24"><path d="m12 2.5 9 5.2v8.6l-9 5.2-9-5.2V7.7L12 2.5Z"/><path d="m3 7.7 9 5.2 9-5.2M12 13v8.5m-4.5-16 9 5.2"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5m10.4-2.3A7.5 7.5 0 0 0 6 7m-1.4 7.3A7.5 7.5 0 0 0 18 17"/></symbol>
+    <symbol id="icon-api" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14"/></symbol>
+    <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v1"/></symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="icon-route" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 12h4m6-7h-2a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h2"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s7-3.4 7-10V5l-7-3-7 3v7c0 6.6 7 10 7 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M9 15v-3m5 3V8m5 7V5"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+    <symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 13h8m-8 4h6"/></symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+  </svg>
+
+  <header class="top-header">
+    <div class="title-row">
+      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-logo"/></svg></span>
+      <h1 class="app-title">GPT 蜂群与多账号控制台</h1>
+      <span id="connBadge" class="pill"><span id="connDot" class="status-dot"></span><span id="connText">连接中</span></span>
+    </div>
+    <div class="header-actions">
+      <button id="quickToggleEngineBtn" title="切换外部 Codex / API 蜂群">Codex 引擎</button>
+      <button id="refreshAllBtn"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
+      <button id="letGeminiDispatchBtn" class="btn-primary">让 Gemini 调度</button>
+    </div>
+  </header>
+
+  <section id="liveStatusBar" class="live-status" aria-label="全局实时状态">
+    <div id="liveIdle" class="live-idle">
+      <div id="liveIdleInfo" class="live-idle-info">
+        <strong id="subStatusText" class="truncate">正在同步账号池...</strong>
+        <span id="policyDivider" class="status-divider" hidden>│</span>
+        <span id="policySummaryLine" class="truncate"></span>
+      </div>
+      <button id="jumpToPolicyBtn" class="policy-link">调整策略 →</button>
+    </div>
+    <div id="liveActive" hidden>
+      <h2 class="live-heading"><span class="status-dot busy" aria-hidden="true"></span><span id="liveHeadingText" aria-live="polite"></span></h2>
+      <div id="liveWorkers" class="worker-list"></div>
+    </div>
+  </section>
+
+  <!-- 3 Clean Non-Overlapping Tabs -->
+  <div class="tabs-bar">
+    <button class="tab-btn active" data-tab="tab-pool">账号与接入</button>
+    <button class="tab-btn" data-tab="tab-strategy">调度策略与直连</button>
+    <button class="tab-btn" data-tab="tab-monitor">账本与监控</button>
+  </div>
+
+  <!-- TAB 1: Accounts, Quotas & Onboarding -->
+  <div id="tab-pool" class="tab-pane active">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg>全部账号 Token 统计</div>
+        <div id="aggCountLabel" class="card-meta">已汇总 0/0 个可用账号</div>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">本会话实时总计</div>
+          <div id="kpiSessionTotal" class="kpi-val accent">0</div>
+          <div id="kpiSessionInOut" class="kpi-sub">入 0 · 出 0</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">今日总计</div>
+          <div id="kpiToday" class="kpi-val">0</div>
+          <div class="kpi-sub">本地今日累计</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">7 天总计</div>
+          <div id="kpiWeek" class="kpi-val">0</div>
+          <div class="kpi-sub">近 7 天总计</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">历史累计总计</div>
+          <div id="kpiLife" class="kpi-val">0</div>
+          <div class="kpi-sub">本地会话累计</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Account Slots List -->
+    <div id="slotsContainer"></div>
+
+    <!-- Unified Add Slot / API Card (Merged!) -->
+    <div class="card" id="onboardCard">
+      <div class="card-head" style="margin-bottom:8px;">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新增账号或接入 API</div>
+        <div class="seg-bar">
+          <button type="button" class="seg-btn active" data-subtab="sub-api">官方 / 第三方 API</button>
+          <button type="button" class="seg-btn" data-subtab="sub-oauth">ChatGPT OAuth 槽位</button>
+        </div>
+      </div>
+
+      <!-- Sub-pane A: Official / Third-Party API -->
+      <div id="sub-api" class="sub-pane active">
+        <div class="card-meta">
+          支持 OpenAI 官方及第三方兼容中转（Responses 协议）；Key 仅存本地并通过环境变量注入，不写明文进 config.toml。保存后模型会自动以 <code>模型名-槽位ID</code> 出现在「调度策略」下拉框。
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="apiAuthMode">接入类型</label>
+            <select id="apiAuthMode" style="width:100%;">
+              <option value="custom_api">第三方兼容 API (自定义 Base URL / 中转站)</option>
+              <option value="openai_api">官方 OpenAI API (api.openai.com/v1)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="apiSlotId">槽位 ID (小写字母 / 数字 / 连字符)</label>
+            <input type="text" id="apiSlotId" placeholder="例如: sidruneai 或 openai-api" style="width:100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="apiDisplayName">显示名称</label>
+            <input type="text" id="apiDisplayName" placeholder="例如: sidruneai / 官方 Key" style="width:100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="apiBaseUrl">API Base URL</label>
+            <input type="text" id="apiBaseUrl" placeholder="例如: https://your-relay.com/v1" style="width:100%;" />
+          </div>
+        </div>
+        <div style="margin-top:8px;">
+          <label class="field-label" for="apiKeyInput">API Key <span id="apiKeyHint" class="card-meta"></span></label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="password" id="apiKeyInput" placeholder="sk-..." style="flex:1;" autocomplete="off" />
+            <button id="toggleApiKeyVisBtn" type="button">显示</button>
+            <button id="fetchApiModelsBtn" type="button" class="btn-primary">获取对应模型</button>
+          </div>
+        </div>
+        <div class="form-grid-2" style="margin-top:8px;">
+          <div>
+            <label class="field-label" for="apiFetchedModelSelect">已拉取的模型 (<span id="apiModelsCountLabel">0 个</span>)</label>
+            <select id="apiFetchedModelSelect" style="width:100%;">
+              <option value="">-- 点击「获取对应模型」拉取 --</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="apiModelInput">该槽位默认模型 (点选或手填)</label>
+            <input type="text" id="apiModelInput" placeholder="例如: gpt-6.2-sol" style="width:100%;" />
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button id="saveApiSlotBtn" class="btn-primary">保存并接入此 API 槽位</button>
+          <span id="apiFetchHint" class="card-meta"></span>
+        </div>
+      </div>
+
+      <!-- Sub-pane B: OAuth Multi-Account Slot -->
+      <div id="sub-oauth" class="sub-pane">
+        <div class="card-meta">
+          每个槽位使用独立隔离的 CODEX_HOME 目录，可同时登录多个 ChatGPT Plus / Pro / ProMax 账号；支持不弹本机浏览器的 Copy Link 给指纹浏览器登录。
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="newSlotId">账号 ID (小写字母 / 数字 / 连字符)</label>
+            <input type="text" id="newSlotId" placeholder="例如: pro-slot-2" style="width:100%;" />
+          </div>
+          <div>
+            <label class="field-label" for="newSlotName">显示名称</label>
+            <input type="text" id="newSlotName" placeholder="例如: 主力二号 ProMax" style="width:100%;" />
+          </div>
+        </div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="addSlotBtn">仅创建槽位</button>
+          <button id="addAndCopyLinkBtn" class="btn-primary">创建并复制登录链接 (Copy Link)</button>
+          <button id="addAndLoginSlotBtn">创建并拉起浏览器登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: Unified Strategy, Model Routing & Direct Dispatch -->
+  <div id="tab-strategy" class="tab-pane">
+    <div class="card">
+      <div class="card-head" style="margin-bottom:8px;">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-route"/></svg>Model Routing · 模型路由</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-sm" data-preset="balanced">省额平衡（推荐）</button>
+          <button type="button" class="btn-sm" data-preset="economy">极限省钱</button>
+          <button type="button" class="btn-sm" data-preset="max">强力全开</button>
+        </div>
+      </div>
+
+      <!-- Work Model (Left) + Work Thinking Effort (Right) -->
+      <div class="route-group">
+        <div class="route-head">
+          <svg class="icon" aria-hidden="true"><use href="#icon-api"/></svg>
+          <label for="workModelSelect">日常写码模型（WORK）</label>
+        </div>
+        <div class="model-effort-row">
+          <select id="workModelSelect" style="width:100%;"></select>
+          <select id="workEffortSelect" style="width:100%;" title="写码思考强度">
+            <option value="auto">思考: auto (推荐)</option>
+            <option value="low">思考: low</option>
+            <option value="medium">思考: medium</option>
+            <option value="high">思考: high</option>
+            <option value="xhigh">思考: xhigh</option>
+          </select>
+        </div>
+        <div id="workCustomWrap" style="display:none;margin-top:6px;">
+          <input type="text" id="workCustomInput" placeholder="输入自定义写码模型名（将路由到当前默认/最优槽位）" style="width:100%;" />
+        </div>
+      </div>
+
+      <!-- Review Model (Left) + Review Thinking Effort (Right) -->
+      <div class="route-group">
+        <div class="route-head">
+          <svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg>
+          <label for="reviewModelSelect">全局终审模型（REVIEW / IQC）</label>
+        </div>
+        <div class="model-effort-row">
+          <select id="reviewModelSelect" style="width:100%;"></select>
+          <select id="reviewEffortSelect" style="width:100%;" title="终审思考强度">
+            <option value="auto">思考: auto (推荐)</option>
+            <option value="low">思考: low</option>
+            <option value="medium">思考: medium</option>
+            <option value="high">思考: high</option>
+            <option value="xhigh">思考: xhigh</option>
+          </select>
+        </div>
+        <div id="reviewCustomWrap" style="display:none;margin-top:6px;">
+          <input type="text" id="reviewCustomInput" placeholder="输入自定义终审模型名（将路由到当前默认/最优槽位）" style="width:100%;" />
+        </div>
+      </div>
+
+      <!-- Speed Tier + Concurrency Cap -->
+      <div class="form-grid-2">
+        <div>
+          <label class="field-label" for="serviceTierSelect">全局速度档位</label>
+          <select id="serviceTierSelect" style="width:100%;">
+            <option value="fast">快速模式 (Fast / priority)</option>
+            <option value="ultrafast">极速模式 (Ultrafast)</option>
+            <option value="default">标准模式 (Default / standard)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="maxParallelSelect">单次并发工蜂上限</label>
+          <select id="maxParallelSelect" style="width:100%;">
+            <option value="0">不限制 (默认)</option>
+            <option value="2">最多 2 路</option>
+            <option value="3">最多 3 路</option>
+            <option value="4">最多 4 路</option>
+            <option value="6">最多 6 路</option>
+            <option value="8">最多 8 路</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Compact Feature Toggles -->
+      <div class="switches-grid">
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="codexEnabledChk" checked />
+          <span>启用外部 Codex / API 蜂群</span>
+        </label>
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="requireStateDocChk" checked />
+          <span>开工前强制校验 STATE.md</span>
+        </label>
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="allowNestedChk" />
+          <span>允许子子递进代理</span>
+        </label>
+        <label class="chk-item">
+          <input type="checkbox" role="switch" id="injectGuardrailsChk" checked />
+          <span>强制防幻觉与领地护栏</span>
+        </label>
+      </div>
+
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button id="saveStrategyBtn" class="btn-primary">保存全部策略</button>
+        <button id="resetAutoModelsBtn" type="button">模型恢复跟随槽位默认</button>
+      </div>
+      <div id="strategyActiveNote" class="ok-note">✓ 正在同步当前生效策略...</div>
+    </div>
+
+    <!-- Direct Dispatch Card -->
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg>面板直连派单与连通自检</div>
+      </div>
+      <div class="form-grid-2">
+        <div>
+          <label class="field-label" for="directSlotSelect">目标账号 / API 槽位</label>
+          <select id="directSlotSelect" style="width:100%;">
+            <option value="auto">自动按策略 / 剩余配额最优分配</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="directModeSelect">执行模式</label>
+          <select id="directModeSelect" style="width:100%;">
+            <option value="check">连通性自检 (--check: 回复 GPT 已接通)</option>
+            <option value="work">写代码施工 (work · 需填专属文件领地)</option>
+            <option value="review">独立只读终审 (review · 区分【挡上线】/【建议】)</option>
+            <option value="research">只读联网查资料 (research)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="directWorkspaceInput">工作区目录路径 (自动同步账本绑定目录)</label>
+          <input type="text" id="directWorkspaceInput" placeholder="留空自动沿用『账本与监控』绑定的项目目录" value="" style="width:100%;" />
+        </div>
+        <div>
+          <label class="field-label" for="directOwnedInput">专属可写文件/目录白名单 (逗号分隔，work 必填)</label>
+          <input type="text" id="directOwnedInput" placeholder="例如: src/api/order.ts, src/services/pay" style="width:100%;" />
+        </div>
+      </div>
+      <div style="margin-top:8px;">
+        <label class="field-label" for="directPromptInput">任务指令 / 补充终审要求</label>
+        <textarea id="directPromptInput" rows="3" style="width:100%;" placeholder="自检模式下可留空；写代码或终审模式下输入明确任务目标..."></textarea>
+      </div>
+      <div style="margin-top:10px;display:flex;align-items:center;gap:10px;">
+        <button id="runDirectBtn" class="btn-primary">立即派发执行</button>
+        <span id="directRunHint" class="card-meta"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: Project STATE.md Ledger & Real-time Monitor -->
+  <div id="tab-monitor" class="tab-pane">
+    <!-- Single Source of Truth: Project STATE.md Ledger Card -->
+    <div class="card">
+      <div class="card-head" style="margin-bottom:6px;">
+        <div class="card-title">
+          <svg class="icon" aria-hidden="true"><use href="#icon-file"/></svg>项目状态主账本 (<code>docs/STATE.md</code>)
+          <span id="stateStatusBadge" class="pill">未设置目录</span>
+        </div>
+        <span id="stateMetaStats" class="card-meta">绑定项目目录后可检查主账本</span>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <input type="text" id="stateWorkspaceInput" aria-label="项目根目录" placeholder="输入目标项目根目录绝对路径（例如 D:\Projects\my-app）" style="flex:1;min-width:min(220px, 100%);" />
+        <button id="inspectStateBtn" type="button">绑定并检查</button>
+      </div>
+      <div style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
+        <button id="scanAndInitStateBtn" type="button" class="btn-primary">扫描代码库生成 / 完善 STATE.md</button>
+        <button id="resumeByStateBtn" type="button">仅凭账本续接任务</button>
+        <button id="toggleStatePreviewBtn" type="button">展开预览</button>
+      </div>
+      <pre id="statePreviewBox" class="state-preview"></pre>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg>实时文件领地互斥锁</div>
+        <button id="clearAllLocksBtn" class="btn-sm">强制清空残留锁</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>任务 ID</th>
+              <th>引擎</th>
+              <th>工蜂标识</th>
+              <th>专属可写领地 (owned_paths)</th>
+              <th>只读账本</th>
+              <th>持有时长</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="locksTableBody">
+            <tr><td colspan="7" style="color:var(--text-dim);text-align:center;">当前无活跃文件领地锁</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="taskQueueCard" class="card" tabindex="-1">
+      <div class="card-head">
+        <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg>蜂群任务队列与越界审计记录</div>
+      </div>
+      <div id="tasksFeedContainer">
+        <div style="color:var(--text-dim);text-align:center;padding:14px 0;">暂无蜂群任务记录</div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="system-footer">
+    <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
+    <span class="footer-divider" aria-hidden="true">|</span>
+    <span>v1.2.0</span>
+    <span class="footer-divider" aria-hidden="true">|</span>
+    <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
+  </footer>
+  <div id="toast" class="toast" role="status"></div>
+
+<script>
+(function () {
+  // ---------------- Transport Layer: SEP-1865 MCP App -> Local HTTP ----------------
+  let transportMode = "detecting";
+  let rpcSeq = 1;
+  const pendingRpc = new Map();
+  let latestSnapshot = null;
+  let fetchedApiModelsCache = [];
+  let dashboardControlsReady = false;
+  let editedBeforeFirstSync = false;
+  const formControls = "input, select, textarea";
+
+  function trackEarlyEdit(event) {
+    if (!dashboardControlsReady && event.target.matches(formControls)) editedBeforeFirstSync = true;
+  }
+  document.addEventListener("input", trackEarlyEdit);
+  document.addEventListener("change", trackEarlyEdit);
+
+  function makeEmptyState(reason) {
+    return {
+      codex_binary: "",
+      codex_installed: false,
+      settings: {
+        codex_enabled: true,
+        service_tier: "fast",
+        work_model: "",
+        work_slot_id: "",
+        work_reasoning_effort: "auto",
+        review_model: "",
+        review_slot_id: "",
+        review_reasoning_effort: "auto",
+        use_cli_default_model: true,
+        reasoning_effort: "auto",
+        max_parallel_workers: 0,
+        allow_nested_subagents: false,
+        inject_guardrails: true
+      },
+      summary: {
+        total_slots: 0,
+        connected_slots: 0,
+        active_tasks: 0,
+        session_total_tokens: 0,
+        session_in_tokens: 0,
+        session_out_tokens: 0,
+        today_tokens: 0,
+        week_tokens: 0,
+        lifetime_tokens: 0
+      },
+      slots: [],
+      model_options: [],
+      locks: [],
+      tasks: [],
+      operation: reason ? { ok: false, error: reason } : undefined
+    };
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => { el.style.display = "none"; }, 3400);
+  }
+
+  function fmtTokens(n) {
+    const num = Number(n || 0);
+    if (num >= 1e9) return (num / 1e9).toFixed(2) + "B";
+    if (num >= 1e6) return (num / 1e6).toFixed(2) + "M";
+    if (num >= 1e3) return (num / 1e3).toFixed(1) + "K";
+    return String(num);
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function copyText(text) {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  window.addEventListener("message", (ev) => {
+    const data = ev.data;
+    if (!data || typeof data !== "object") return;
+    if (data.id != null && data.method === "ping") {
+      window.parent.postMessage({ jsonrpc: "2.0", id: data.id, result: {} }, "*");
+    } else if (data.id && pendingRpc.has(data.id)) {
+      const { resolve, reject } = pendingRpc.get(data.id);
+      pendingRpc.delete(data.id);
+      if (data.error) reject(new Error(data.error.message || "RPC Error"));
+      else resolve(data.result);
+    } else if (data.method === "ui/notifications/tool-result" && data.params) {
+      transportMode = "mcp_app";
+      const sc = data.params.structuredContent;
+      if (sc && sc.summary) renderDashboard(sc);
+    }
+  });
+
+  function sendPostMessageRpc(method, params, timeoutMs = 5000) {
+    return new Promise((resolve, reject) => {
+      if (window.parent === window) {
+        reject(new Error("Not in iframe"));
+        return;
+      }
+      const id = rpcSeq++;
+      const timer = setTimeout(() => {
+        pendingRpc.delete(id);
+        reject(new Error("MCP App handshake timeout"));
+      }, timeoutMs);
+      pendingRpc.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val); },
+        reject: (err) => { clearTimeout(timer); reject(err); }
+      });
+      window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+    });
+  }
+
+  async function initTransport() {
+    if (window.parent !== window) {
+      try {
+        await sendPostMessageRpc("ui/initialize", {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "gpt-swarm-console", version: "1.2.0" },
+          appCapabilities: { availableDisplayModes: ["inline"] }
+        }, 5000);
+        window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+        transportMode = "mcp_app";
+        try {
+          const res = await callServerTool("app_get_dashboard", {});
+          if (res && res.summary) renderDashboard(res);
+        } catch (_) {
+          if (!latestSnapshot) {
+            document.getElementById("subStatusText").textContent = "已连接宿主，正在等待面板数据（可点右上角『刷新全部』重试）...";
+          }
+        }
+        scheduleDashboardPoll();
+        return;
+      } catch (err) {
+        transportMode = "disconnected";
+        renderDashboard(makeEmptyState("未能与 Antigravity MCP 宿主完成握手：" + (err && err.message ? err.message : "超时")));
+        return;
+      }
+    }
+
+    if (location.protocol.startsWith("http")) {
+      try {
+        const resp = await fetch("/api/tool", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "app_get_dashboard", arguments: {} })
+        });
+        if (resp.ok) {
+          const json = await resp.json();
+          transportMode = "http";
+          renderDashboard(json.structuredContent);
+          scheduleDashboardPoll();
+          return;
+        }
+      } catch (_) {}
+    }
+
+    transportMode = "disconnected";
+    renderDashboard(makeEmptyState("当前未连接 MCP 或本地控制台服务，请通过 Antigravity 或 install.py --preview 打开。"));
+  }
+
+  async function callServerTool(name, args) {
+    if (transportMode === "mcp_app") {
+      const res = await sendPostMessageRpc("tools/call", { name, arguments: args || {} }, 30000);
+      if (res && res.structuredContent) return res.structuredContent;
+      return res;
+    }
+    if (transportMode === "http") {
+      const resp = await fetch("/api/tool", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, arguments: args || {} })
+      });
+      const json = await resp.json();
+      return json.structuredContent || json;
+    }
+    showToast("⚠️ 当前未连接后端服务，无法执行操作");
+    return latestSnapshot || makeEmptyState("未连接后端服务");
+  }
+
+  function getLiveWorkers(snap) {
+    const live = snap?.live_status;
+    const workers = live?.workers?.length
+      ? live.workers
+      : (snap?.tasks || []).filter(task => task.status === "running");
+    return {
+      workers,
+      busy: Boolean(live?.is_busy || workers.length),
+      count: Math.max(live?.running_count || 0, workers.length)
+    };
+  }
+
+  let dashboardPollTimer = null;
+  let dashboardPollDelay = 0;
+  let dashboardPollInFlight = false;
+
+  function scheduleDashboardPoll() {
+    if (dashboardPollInFlight || !["mcp_app", "http"].includes(transportMode)) return;
+    const pendingLogin = latestSnapshot?.slots?.some(slot => !slot.logged_in && slot.pending_auth_url);
+    const delay = getLiveWorkers(latestSnapshot).busy || pendingLogin ? 1500 : 5000;
+    if (dashboardPollTimer !== null && dashboardPollDelay === delay) return;
+    clearTimeout(dashboardPollTimer);
+    dashboardPollDelay = delay;
+    dashboardPollTimer = setTimeout(pollDashboard, delay);
+  }
+
+  async function pollDashboard() {
+    dashboardPollTimer = null;
+    dashboardPollInFlight = true;
+    const previous = latestSnapshot;
+    try {
+      const snap = await callServerTool("app_get_dashboard", {});
+      if (latestSnapshot === previous ||
+          snap?.live_status?.server_time >= latestSnapshot?.live_status?.server_time) {
+        renderDashboard(snap, { silent: true });
+      }
+    } catch (_) {
+      // Keep the last successful snapshot visible while the next poll retries.
+    } finally {
+      dashboardPollInFlight = false;
+      scheduleDashboardPoll();
+    }
+  }
+
+  function formatElapsed(task) {
+    const end = task.status === "running" ? Date.now() / 1000 : task.finished_at;
+    const value = Number(task.elapsed_seconds ?? (task.started_at > 0 ? end - task.started_at : 0));
+    return (Number.isFinite(value) ? Math.max(0, value) : 0).toFixed(1) + "s";
+  }
+
+  function workerLog(task) {
+    return task.live_tail?.trim() || "等待模型首包响应...";
+  }
+
+  function renderLiveStatus(live) {
+    document.getElementById("liveStatusBar").classList.toggle("is-busy", live.busy);
+    document.getElementById("liveIdle").hidden = live.busy;
+    document.getElementById("liveActive").hidden = !live.busy;
+    const heading = document.getElementById("liveHeadingText");
+    const title = live.busy ? `GPT 蜂群实时运行中 · ${live.count} 个工蜂执行中` : "";
+    if (heading.textContent !== title) heading.textContent = title;
+
+    const list = document.getElementById("liveWorkers");
+    const existing = new Map(Array.from(list.children, row => [row.dataset.taskId, row]));
+    live.workers.forEach((worker, index) => {
+      let row = existing.get(worker.task_id);
+      if (!row) {
+        row = document.createElement("article");
+        row.className = "worker-row";
+        row.dataset.taskId = worker.task_id;
+        row.innerHTML = `
+          <div class="worker-head">
+            <div class="worker-info">
+              <strong></strong>
+              <span class="code-chip"></span>
+              <div class="worker-meta"></div>
+            </div>
+            <div class="worker-actions">
+              <span class="elapsed"></span>
+              <button type="button" class="btn-sm" data-live-monitor>查看监控</button>
+              <button type="button" class="btn-danger btn-sm" data-task-cancel>终止</button>
+            </div>
+          </div>
+          <div class="log-tail truncate"></div>
+        `;
+        row.querySelector("[data-task-cancel]").dataset.taskCancel = worker.task_id;
+      }
+      existing.delete(worker.task_id);
+      row.querySelector("strong").textContent = worker.title || worker.task_id;
+      row.querySelector(".code-chip").textContent = worker.mode || "—";
+      row.querySelector(".worker-meta").textContent = `槽位 ${worker.slot_label || worker.slot_id || "—"} · 模型 ${worker.model || "—"} · 思考 ${worker.reasoning_effort || "—"}`;
+      row.querySelector(".elapsed").textContent = formatElapsed(worker);
+      const log = row.querySelector(".log-tail");
+      log.textContent = workerLog(worker);
+      log.title = log.textContent;
+      if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+    });
+    existing.forEach(row => row.remove());
+  }
+
+  function renderSystemStatus(snap, live, connected) {
+    const systemDot = document.getElementById("systemDot");
+    systemDot.classList.toggle("online", connected && !live.busy);
+    systemDot.classList.toggle("busy", live.busy);
+    document.getElementById("systemState").textContent = live.busy
+      ? `${live.count} 个工蜂运行中`
+      : connected ? "System Healthy" : "System Offline";
+    const time = document.getElementById("lastUpdated");
+    if (!connected) {
+      time.textContent = "--:--:--";
+      return;
+    }
+    const serverTime = snap.live_status?.server_time;
+    const stamp = snap.live_status?.updated_at_str?.match(/\d{2}:\d{2}:\d{2}/)?.[0];
+    time.textContent = stamp || new Date(serverTime ? serverTime * 1000 : Date.now())
+      .toLocaleTimeString("en-GB", { hour12: false });
+  }
+
+  function renderKpis(sum) {
+    document.getElementById("aggCountLabel").textContent = `已汇总 ${sum.connected_slots}/${sum.total_slots} 个可用账号`;
+    document.getElementById("kpiSessionTotal").textContent = fmtTokens(sum.session_total_tokens);
+    document.getElementById("kpiSessionInOut").textContent = `入 ${fmtTokens(sum.session_in_tokens)} · 出 ${fmtTokens(sum.session_out_tokens)}`;
+    document.getElementById("kpiToday").textContent = fmtTokens(sum.today_tokens);
+    document.getElementById("kpiWeek").textContent = fmtTokens(sum.week_tokens);
+    document.getElementById("kpiLife").textContent = fmtTokens(sum.lifetime_tokens);
+  }
+
+  function renderSlots(slots) {
+    const slotsEl = document.getElementById("slotsContainer");
+    const slotSelect = document.getElementById("directSlotSelect");
+    const prevSel = slotSelect.value;
+    slotSelect.innerHTML = '<option value="auto">自动按策略 / 剩余配额最优分配</option>';
+
+    for (const s of slots) {
+      const isApiSlot = s.auth_mode === "openai_api" || s.auth_mode === "custom_api";
+      const opt = document.createElement("option");
+      opt.value = s.slot_id;
+      if (isApiSlot) {
+        opt.textContent = `${s.display_name} (${s.plan_type || "API"}${s.api_model ? " · " + s.api_model : ""})`;
+      } else {
+        opt.textContent = s.logged_in
+          ? `${s.display_name} (${s.weekly_remaining_pct}% 剩余)`
+          : `${s.display_name} (未登录)`;
+      }
+      slotSelect.appendChild(opt);
+    }
+    if (slots.some(slot => slot.slot_id === prevSel)) slotSelect.value = prevSel;
+    slotsEl.innerHTML = slots.map(renderSlotCard).join("");
+  }
+
+  function syncOAuthCards(slots) {
+    // Authorization completes outside the panel. Refresh only its OAuth card.
+    for (const slot of slots) {
+      const card = document.getElementById(`slot-${slot.slot_id}`);
+      if (!card?.hasAttribute("data-oauth-connected")) continue;
+      if (card.contains(document.activeElement) && document.activeElement?.matches(formControls)) continue;
+      const displayedUrl = card.querySelector(".oauth-link-input")?.value || "";
+      const pendingUrl = slot.logged_in ? "" : slot.pending_auth_url || "";
+      if (card.dataset.oauthConnected !== String(Boolean(slot.logged_in)) || displayedUrl !== pendingUrl) {
+        card.outerHTML = renderSlotCard(slot);
+      }
+    }
+  }
+
+  function renderSlotCard(s) {
+    const isLoggedIn = Boolean(s.logged_in);
+    const isApiSlot = s.auth_mode === "openai_api" || s.auth_mode === "custom_api";
+    const rem = isLoggedIn ? Number(s.weekly_remaining_pct) || 0 : 0;
+    const used = isLoggedIn ? Number(s.weekly_used_pct || 0) : 0;
+    const barWidth = isApiSlot && isLoggedIn ? 100 : Math.max(0, Math.min(100, rem));
+    const titleSuffix = isLoggedIn && s.email ? ` (${esc(s.email)})` : "";
+    let quotaLine;
+    if (isApiSlot) {
+      const modelsCnt = (s.available_models || []).length;
+      quotaLine = `端点 <span class="code-chip">${esc(s.api_base_url || "https://api.openai.com/v1")}</span> · Key <span class="code-chip">${esc(s.api_key_masked || "未设置")}</span> · 可用模型 <strong>${modelsCnt}</strong> 个${isLoggedIn ? " · API 按量计费" : ""}${s.last_error ? ` · <span style="color:var(--red-text);">异常：${esc(s.last_error)}</span>` : ""}`;
+    } else {
+      quotaLine = isLoggedIn
+        ? `${esc(s.email || s.codex_home)} · 周配额剩余 <strong>${rem}%</strong> (已用 ${used}%) · 重置 ${esc(s.weekly_resets_at || "未知")}`
+        : `尚未登录 ChatGPT / Codex 账号 · 目录 <span class="code-chip">${esc(s.codex_home)}</span>`;
+    }
+    const sessTot = Number(s.session_in_tokens || 0) + Number(s.session_out_tokens || 0);
+    const pendingUrl = (!isApiSlot && !isLoggedIn) ? (s.pending_auth_url || "") : "";
+    const apiModelList = Array.from(new Set([s.api_model, ...(s.available_models || [])].filter(Boolean)));
+    const apiModelBarHtml = isApiSlot ? `
+      <div class="api-model-bar">
+        <label class="card-meta" for="slot-model-${esc(s.slot_id)}">默认模型</label>
+        <select id="slot-model-${esc(s.slot_id)}" data-slot-model-select="${esc(s.slot_id)}">
+          ${apiModelList.length
+            ? apiModelList.map(m => `<option value="${esc(m)}" ${m === s.api_model ? "selected" : ""}>${esc(m)}</option>`).join("")
+            : '<option value="">点击「刷新模型」拉取</option>'}
+        </select>
+        <button class="btn-sm" data-slot-act="fetch_models" data-sid="${esc(s.slot_id)}">刷新模型</button>
+        <button class="btn-sm" data-edit-api-slot="${esc(s.slot_id)}">编辑配置</button>
+      </div>
+    ` : "";
+
+    const oauthBoxHtml = pendingUrl ? `
+      <div class="oauth-link-box">
+        <span class="pill pill-blue">等待指纹浏览器授权 · 本地回调 127.0.0.1:1455 已就绪</span>
+        <div class="oauth-link-row">
+          <input type="text" class="oauth-link-input" aria-label="OAuth 登录链接" readonly value="${esc(pendingUrl)}" onclick="this.select()" />
+          <button class="btn-primary" data-copy-url="${esc(pendingUrl)}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>Copy Link</button>
+          <button data-slot-act="cancel_login" data-sid="${esc(s.slot_id)}">取消</button>
+        </div>
+      </div>
+    ` : "";
+    const status = isApiSlot ? (isLoggedIn ? "已接入" : "未配置") : (isLoggedIn ? "已登录" : "未登录");
+
+    return `
+      <div class="slot-card" id="slot-${esc(s.slot_id)}" ${isApiSlot ? "" : `data-oauth-connected="${isLoggedIn}"`}>
+        <div class="slot-top">
+          <span class="slot-icon ${isApiSlot ? "api" : ""}"><svg class="icon" aria-hidden="true"><use href="#icon-${isApiSlot ? "api" : "user"}"/></svg></span>
+          <span class="slot-name">${esc(s.display_name)}${titleSuffix}</span>
+          <span class="pill">${esc(s.plan_type || (isApiSlot ? "API" : "OAuth"))}</span>
+          ${s.is_default ? '<span class="pill">默认</span>' : ""}
+          ${s.active_tasks > 0 ? `<span class="pill pill-amber">运行中 ${s.active_tasks}</span>` : ""}
+          <span class="slot-status"><span class="status-dot ${isLoggedIn ? "online" : ""}" aria-hidden="true"></span>${status}</span>
+        </div>
+        <div class="slot-quota-text">${quotaLine}</div>
+        <div class="progress-track" role="progressbar" aria-label="${isApiSlot ? "API 配置状态" : "周配额剩余"}" aria-valuenow="${barWidth}">
+          <div class="progress-fill" style="width:${barWidth}%"></div>
+        </div>
+        <div class="slot-bottom">
+          <div class="slot-btns">
+            ${!s.is_default ? `<button data-slot-act="set_default" data-sid="${esc(s.slot_id)}">设为默认</button>` : ""}
+            ${isApiSlot
+              ? `<button data-slot-act="refresh" data-sid="${esc(s.slot_id)}">测试连通</button>`
+              : isLoggedIn
+                ? `<button data-slot-act="logout" data-sid="${esc(s.slot_id)}">退出登录</button>`
+                : `<button data-slot-act="login_link" data-sid="${esc(s.slot_id)}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>复制登录链接</button>
+                   <button data-slot-act="login" data-sid="${esc(s.slot_id)}">浏览器登录</button>`}
+            ${isApiSlot ? "" : `<button data-slot-act="refresh" data-sid="${esc(s.slot_id)}">刷新配额</button>`}
+            ${!s.is_builtin_default ? `<button class="btn-danger" data-slot-act="remove" data-sid="${esc(s.slot_id)}">移除槽位</button>` : ""}
+          </div>
+          <div class="slot-metrics">实时 ${fmtTokens(sessTot)} · 7 天 ${fmtTokens(s.week_tokens)} · 今日 ${fmtTokens(s.today_tokens)} · 累计 ${fmtTokens(s.lifetime_tokens)}</div>
+        </div>
+        ${apiModelBarHtml}
+        ${oauthBoxHtml}
+      </div>
+    `;
+  }
+
+  // ---------------- Tab 1: API & OAuth Onboarding ----------------
+  function populateFetchedModelsSelect(models, preferModel) {
+    fetchedApiModelsCache = Array.isArray(models) ? models : [];
+    const sel = document.getElementById("apiFetchedModelSelect");
+    document.getElementById("apiModelsCountLabel").textContent = `${fetchedApiModelsCache.length} 个`;
+    if (!fetchedApiModelsCache.length) {
+      sel.innerHTML = '<option value="">-- 暂未获取到模型，可在右侧手填 --</option>';
+      return;
+    }
+    sel.innerHTML = fetchedApiModelsCache.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    const chosen = (preferModel && fetchedApiModelsCache.includes(preferModel)) ? preferModel : fetchedApiModelsCache[0];
+    sel.value = chosen;
+    document.getElementById("apiModelInput").value = chosen;
+  }
+
+  document.getElementById("apiAuthMode").addEventListener("change", (ev) => {
+    const mode = ev.target.value;
+    const baseInput = document.getElementById("apiBaseUrl");
+    if (mode === "openai_api") {
+      if (!baseInput.value.trim()) baseInput.value = "https://api.openai.com/v1";
+      baseInput.placeholder = "https://api.openai.com/v1";
+    } else {
+      if (baseInput.value.trim() === "https://api.openai.com/v1") baseInput.value = "";
+      baseInput.placeholder = "例如: https://your-relay.com/v1";
+    }
+  });
+
+  document.getElementById("toggleApiKeyVisBtn").addEventListener("click", () => {
+    const inp = document.getElementById("apiKeyInput");
+    const btn = document.getElementById("toggleApiKeyVisBtn");
+    inp.type = inp.type === "password" ? "text" : "password";
+    btn.textContent = inp.type === "password" ? "显示" : "隐藏";
+  });
+
+  document.getElementById("apiFetchedModelSelect").addEventListener("change", (ev) => {
+    if (ev.target.value) document.getElementById("apiModelInput").value = ev.target.value;
+  });
+
+  document.getElementById("fetchApiModelsBtn").addEventListener("click", async () => {
+    const btn = document.getElementById("fetchApiModelsBtn");
+    const hint = document.getElementById("apiFetchHint");
+    const authMode = document.getElementById("apiAuthMode").value;
+    const baseUrl = document.getElementById("apiBaseUrl").value.trim() || (authMode === "openai_api" ? "https://api.openai.com/v1" : "");
+    const apiKey = document.getElementById("apiKeyInput").value.trim();
+    const slotId = document.getElementById("apiSlotId").value.trim().toLowerCase();
+
+    btn.disabled = true;
+    btn.textContent = "拉取中...";
+    hint.textContent = "正在请求 /models 端点...";
+    try {
+      const snap = await callServerTool("app_fetch_api_models", {
+        auth_mode: authMode,
+        base_url: baseUrl,
+        api_key: apiKey,
+        slot_id: slotId
+      });
+      renderDashboard(snap);
+      const op = snap && snap.operation ? snap.operation : {};
+      if (op.ok && Array.isArray(op.models)) {
+        populateFetchedModelsSelect(op.models, document.getElementById("apiModelInput").value.trim());
+        hint.textContent = `✓ 已获取 ${op.models.length} 个模型`;
+      } else {
+        hint.textContent = `⚠️ ${op.error || "获取失败"}`;
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "获取对应模型";
+    }
+  });
+
+  document.getElementById("saveApiSlotBtn").addEventListener("click", async () => {
+    const authMode = document.getElementById("apiAuthMode").value;
+    const slotId = document.getElementById("apiSlotId").value.trim().toLowerCase();
+    const displayName = document.getElementById("apiDisplayName").value.trim();
+    const apiBaseUrl = document.getElementById("apiBaseUrl").value.trim() || (authMode === "openai_api" ? "https://api.openai.com/v1" : "");
+    const apiKey = document.getElementById("apiKeyInput").value.trim();
+    const apiModel = document.getElementById("apiModelInput").value.trim();
+
+    if (!slotId) {
+      showToast("请填写槽位 ID（如 sidruneai 或 openai-api）");
+      return;
+    }
+    const payload = {
+      slot_id: slotId,
+      display_name: displayName,
+      auth_mode: authMode,
+      api_base_url: apiBaseUrl,
+      api_key: apiKey,
+      api_model: apiModel
+    };
+    if (fetchedApiModelsCache.length) payload.available_models = fetchedApiModelsCache;
+    const snap = await callServerTool("app_save_api_slot", payload);
+    renderDashboard(snap, { syncControls: true });
+    if (snap && snap.operation && snap.operation.ok) {
+      document.getElementById("apiKeyInput").value = "";
+      document.getElementById("apiKeyHint").textContent = "（已保存，再次编辑留空即可沿用）";
+    }
+  });
+
+  async function handleAddOAuthSlot(loginMode) {
+    const sid = document.getElementById("newSlotId").value.trim().toLowerCase();
+    const sname = document.getElementById("newSlotName").value.trim();
+    if (!sid) {
+      showToast("请先填写账号槽位 ID（如 pro-slot-2）");
+      return;
+    }
+    let snap = await callServerTool("app_manage_slot", { action: "add", slot_id: sid, display_name: sname });
+    document.getElementById("newSlotId").value = "";
+    document.getElementById("newSlotName").value = "";
+    if (loginMode && !(snap.operation && snap.operation.error)) {
+      snap = await callServerTool("app_manage_slot", { action: loginMode, slot_id: sid });
+    }
+    renderDashboard(snap, { syncControls: true });
+    if (snap && snap.operation && snap.operation.auth_url) {
+      const copied = await copyText(snap.operation.auth_url);
+      if (copied) showToast("✓ OAuth 登录链接已复制到剪贴板，请粘贴到指纹浏览器打开");
+    }
+  }
+
+  document.getElementById("addSlotBtn").addEventListener("click", () => handleAddOAuthSlot(""));
+  document.getElementById("addAndCopyLinkBtn").addEventListener("click", () => handleAddOAuthSlot("login_link"));
+  document.getElementById("addAndLoginSlotBtn").addEventListener("click", () => handleAddOAuthSlot("login"));
+
+  // ---------------- Slot List Interactions ----------------
+  document.getElementById("slotsContainer").addEventListener("change", async (ev) => {
+    const sel = ev.target.closest("select[data-slot-model-select]");
+    if (!sel || !sel.value) return;
+    const snap = await callServerTool("app_manage_slot", {
+      action: "update_model",
+      slot_id: sel.dataset.slotModelSelect,
+      model: sel.value
+    });
+    renderDashboard(snap, { syncControls: true });
+  });
+
+  document.getElementById("slotsContainer").addEventListener("click", async (ev) => {
+    const editBtn = ev.target.closest("button[data-edit-api-slot]");
+    if (editBtn) {
+      const sid = editBtn.dataset.editApiSlot;
+      const slot = latestSnapshot && (latestSnapshot.slots || []).find(x => x.slot_id === sid);
+      if (slot) {
+        switchSubTab("sub-api");
+        document.getElementById("apiAuthMode").value = slot.auth_mode === "openai_api" ? "openai_api" : "custom_api";
+        document.getElementById("apiSlotId").value = slot.slot_id;
+        document.getElementById("apiDisplayName").value = slot.display_name || "";
+        document.getElementById("apiBaseUrl").value = slot.api_base_url || "";
+        document.getElementById("apiKeyInput").value = "";
+        document.getElementById("apiKeyHint").textContent = slot.has_api_key ? `（已存 ${slot.api_key_masked}，留空沿用）` : "";
+        populateFetchedModelsSelect(slot.available_models || [], slot.api_model || "");
+        if (slot.api_model) document.getElementById("apiModelInput").value = slot.api_model;
+        document.getElementById("onboardCard").scrollIntoView({ behavior: "smooth", block: "center" });
+        showToast(`已载入槽位 '${slot.display_name}' 到下方配置区`);
+      }
+      return;
+    }
+    const copyBtn = ev.target.closest("button[data-copy-url]");
+    if (copyBtn) {
+      const ok = await copyText(copyBtn.dataset.copyUrl);
+      showToast(ok ? "✓ OAuth 登录链接已复制到剪贴板，请粘贴到指纹浏览器打开" : "请点击左侧输入框按 Ctrl+C 复制");
+      return;
+    }
+    const btn = ev.target.closest("button[data-slot-act]");
+    if (!btn) return;
+    const act = btn.dataset.slotAct;
+    const sid = btn.dataset.sid;
+    const originalContent = btn.innerHTML;
+    if (act === "login_link" || act === "login") {
+      btn.disabled = true;
+      btn.textContent = "生成链接中...";
+    }
+    try {
+      const snap = await callServerTool("app_manage_slot", { action: act, slot_id: sid });
+      renderDashboard(snap, { syncControls: true });
+      if (snap && snap.operation && snap.operation.auth_url) {
+        const ok = await copyText(snap.operation.auth_url);
+        showToast(ok
+          ? "✓ OAuth 登录链接已复制到剪贴板（未弹本机浏览器），请粘贴到指纹浏览器打开"
+          : "已生成登录链接，请点下方『Copy Link』复制");
+      }
+    } finally {
+      btn.disabled = false;
+      if (act === "login_link" || act === "login") btn.innerHTML = originalContent;
+    }
+  });
+
+
+  // ---------------- Helper: Build Grouped "<model>-<slotId>" Select Options ----------------
+  const GEMINI_REVIEW_OPTIONS = [
+    { value: "antigravity::gemini-inherit", label: "Gemini 本身 (Antigravity 当前主模型 · iqc-auditor)", slot_id: "antigravity", model: "gemini-inherit" },
+    { value: "antigravity::gemini-pro", label: "Gemini Pro (Antigravity 高配只读 IQC)", slot_id: "antigravity", model: "gemini-pro" },
+    { value: "antigravity::gemini-flash", label: "Gemini Flash (Antigravity 轻量省额 IQC)", slot_id: "antigravity", model: "gemini-flash" }
+  ];
+
+  function renderModelSelect(selectEl, customWrapEl, customInputEl, modelOptions, pinnedSlotId, modelName, useDefault, includeGeminiNative) {
+    const groups = new Map();
+    (modelOptions || []).forEach(opt => {
+      const g = opt.group || "可用模型";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(opt);
+    });
+
+    const isGeminiPinned = includeGeminiNative && pinnedSlotId === "antigravity";
+    const effectiveDefault = useDefault && !isGeminiPinned;
+    const targetValue = effectiveDefault
+      ? "__auto__"
+      : (pinnedSlotId && modelName ? `${pinnedSlotId}::${modelName}` : "");
+
+    let matched = effectiveDefault;
+    let html = "";
+
+    if (includeGeminiNative) {
+      html += '<optgroup label="Antigravity 原生终审（Gemini 本身）">';
+      GEMINI_REVIEW_OPTIONS.forEach(gOpt => {
+        const isSel = isGeminiPinned && (gOpt.value === targetValue || (!modelName && gOpt.model === "gemini-inherit"));
+        if (isSel) matched = true;
+        html += `<option value="${esc(gOpt.value)}" ${isSel ? "selected" : ""}>${esc(gOpt.label)}</option>`;
+      });
+      html += "</optgroup>";
+    }
+
+    html += `<option value="__auto__" ${effectiveDefault ? "selected" : ""}>自动跟随各槽位 / 本机默认</option>`;
+
+    groups.forEach((opts, groupLabel) => {
+      html += `<optgroup label="${esc(groupLabel)}">`;
+      opts.forEach(o => {
+        const isExact = !effectiveDefault && !isGeminiPinned && (
+          (targetValue && o.value === targetValue) ||
+          (!pinnedSlotId && modelName && o.model === modelName && !matched)
+        );
+        if (isExact) matched = true;
+        html += `<option value="${esc(o.value)}" ${isExact ? "selected" : ""}>${esc(o.label)}</option>`;
+      });
+      html += "</optgroup>";
+    });
+
+    const useCustom = !effectiveDefault && !isGeminiPinned && Boolean(modelName) && !matched;
+    html += `<option value="__custom__" ${useCustom ? "selected" : ""}>自定义模型名...</option>`;
+    selectEl.innerHTML = html;
+
+    if (useCustom) {
+      customWrapEl.style.display = "block";
+      customInputEl.value = modelName;
+    } else {
+      customWrapEl.style.display = "none";
+      customInputEl.value = "";
+    }
+  }
+
+  function formatModelDisplay(useDefault, modelName, slotId) {
+    if (slotId === "antigravity") {
+      if (modelName === "gemini-pro") return "Gemini Pro (原生 IQC)";
+      if (modelName === "gemini-flash") return "Gemini Flash (原生 IQC)";
+      return "Gemini 本身 (原生 IQC)";
+    }
+    if (useDefault || !modelName) return "跟随槽位默认";
+    return slotId ? `${modelName}-${slotId}` : modelName;
+  }
+
+  function renderStrategy(snap, updateControls) {
+    const cfg = snap.settings || {};
+    const useDef = cfg.use_cli_default_model !== false;
+    const wEffort = cfg.work_reasoning_effort || cfg.reasoning_effort || "auto";
+    const rEffort = cfg.review_reasoning_effort || cfg.reasoning_effort || "auto";
+    const maxParNum = Number(cfg.max_parallel_workers ?? 0);
+    const maxPar = String(Number.isFinite(maxParNum) && maxParNum >= 0 ? maxParNum : 0);
+    const maxParLabel = maxPar === "0" ? "不限制" : `${maxPar} 路`;
+    const nestedOn = Boolean(cfg.allow_nested_subagents);
+    const reqState = cfg.require_state_doc !== false;
+    const workDisp = formatModelDisplay(useDef, cfg.work_model, cfg.work_slot_id);
+    const revDisp = formatModelDisplay(useDef, cfg.review_model, cfg.review_slot_id);
+    const summaryText = `写码 ${workDisp} (${wEffort}) · 终审 ${revDisp} (${rEffort}) · 并发 ${maxParLabel} · 账本护栏 ${reqState ? "开" : "关"} · 递进 ${nestedOn ? "开" : "关"}`;
+    if (!updateControls) return summaryText;
+
+    document.getElementById("strategyActiveNote").textContent = `当前生效 · ${summaryText}`;
+    renderModelSelect(
+      document.getElementById("workModelSelect"),
+      document.getElementById("workCustomWrap"),
+      document.getElementById("workCustomInput"),
+      snap.model_options,
+      cfg.work_slot_id || "",
+      cfg.work_model || "",
+      useDef,
+      false
+    );
+    renderModelSelect(
+      document.getElementById("reviewModelSelect"),
+      document.getElementById("reviewCustomWrap"),
+      document.getElementById("reviewCustomInput"),
+      snap.model_options,
+      cfg.review_slot_id || "",
+      cfg.review_model || "",
+      useDef,
+      true
+    );
+    document.getElementById("workEffortSelect").value = wEffort;
+    document.getElementById("reviewEffortSelect").value = rEffort;
+    document.getElementById("serviceTierSelect").value = cfg.service_tier || "fast";
+    document.getElementById("maxParallelSelect").value = maxPar;
+    document.getElementById("codexEnabledChk").checked = cfg.codex_enabled !== false;
+    document.getElementById("requireStateDocChk").checked = reqState;
+    document.getElementById("allowNestedChk").checked = nestedOn;
+    document.getElementById("injectGuardrailsChk").checked = cfg.inject_guardrails !== false;
+    return summaryText;
+  }
+
+  // ---------------- Tab 2: Strategy & Model Routing ----------------
+  document.getElementById("workModelSelect").addEventListener("change", (ev) => {
+    document.getElementById("workCustomWrap").style.display = ev.target.value === "__custom__" ? "block" : "none";
+  });
+
+  document.getElementById("reviewModelSelect").addEventListener("change", (ev) => {
+    document.getElementById("reviewCustomWrap").style.display = ev.target.value === "__custom__" ? "block" : "none";
+  });
+
+  function parseModelSelection(selectId, customInputId) {
+    const val = document.getElementById(selectId).value;
+    if (!val || val === "__auto__") return { isAuto: true, slotId: "", model: "" };
+    if (val === "__custom__") {
+      const m = document.getElementById(customInputId).value.trim();
+      return { isAuto: !m, slotId: "", model: m };
+    }
+    const idx = val.indexOf("::");
+    if (idx > 0) {
+      return { isAuto: false, slotId: val.slice(0, idx), model: val.slice(idx + 2) };
+    }
+    return { isAuto: false, slotId: "", model: val };
+  }
+
+  document.getElementById("saveStrategyBtn").addEventListener("click", async () => {
+    const w = parseModelSelection("workModelSelect", "workCustomInput");
+    const r = parseModelSelection("reviewModelSelect", "reviewCustomInput");
+    const useDefaultForCodex = w.isAuto && (r.isAuto || r.slotId === "antigravity");
+    const wEffort = document.getElementById("workEffortSelect").value;
+    const rEffort = document.getElementById("reviewEffortSelect").value;
+    const rawPar = parseInt(document.getElementById("maxParallelSelect").value, 10);
+    const maxPar = Number.isFinite(rawPar) && rawPar >= 0 ? rawPar : 0;
+
+    const patch = {
+      use_cli_default_model: useDefaultForCodex,
+      work_slot_id: w.slotId,
+      work_model: w.model || (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.work_model : ""),
+      work_reasoning_effort: wEffort,
+      review_slot_id: r.slotId,
+      review_model: r.model || (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.review_model : ""),
+      review_reasoning_effort: rEffort,
+      reasoning_effort: wEffort,
+      service_tier: document.getElementById("serviceTierSelect").value,
+      max_parallel_workers: maxPar,
+      codex_enabled: document.getElementById("codexEnabledChk").checked,
+      require_state_doc: document.getElementById("requireStateDocChk").checked,
+      allow_nested_subagents: document.getElementById("allowNestedChk").checked,
+      inject_guardrails: document.getElementById("injectGuardrailsChk").checked
+    };
+    const snap = await callServerTool("app_update_settings", { settings: patch });
+    renderDashboard(snap, { syncControls: true });
+    showToast("✓ 全部模型路由与蜂群策略已保存生效");
+  });
+
+  document.getElementById("resetAutoModelsBtn").addEventListener("click", async () => {
+    const snap = await callServerTool("app_update_settings", {
+      settings: { use_cli_default_model: true, work_slot_id: "", review_slot_id: "" }
+    });
+    renderDashboard(snap, { syncControls: true });
+    showToast("✓ 已恢复为自动跟随各槽位默认模型");
+  });
+
+  document.querySelectorAll("button[data-preset]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const p = btn.dataset.preset;
+      let patch = {
+        work_reasoning_effort: "auto",
+        review_reasoning_effort: "auto",
+        reasoning_effort: "auto",
+        max_parallel_workers: 0,
+        allow_nested_subagents: false
+      };
+      let label = "省额平衡 (写码/终审 auto · 并发不限制 · 扁平两层)";
+      if (p === "economy") {
+        patch = {
+          work_reasoning_effort: "low",
+          review_reasoning_effort: "medium",
+          reasoning_effort: "low",
+          service_tier: "default",
+          max_parallel_workers: 2,
+          allow_nested_subagents: false
+        };
+        label = "极限省钱 (写码 low / 终审 medium · 并发 2 路)";
+      } else if (p === "max") {
+        patch = {
+          work_reasoning_effort: "high",
+          review_reasoning_effort: "high",
+          reasoning_effort: "high",
+          service_tier: "fast",
+          max_parallel_workers: 0,
+          allow_nested_subagents: true
+        };
+        label = "强力全开 (写码/终审 high · 快速通道 · 允许子子递进)";
+      }
+      const snap = await callServerTool("app_update_settings", { settings: patch });
+      renderDashboard(snap, { syncControls: true });
+      showToast("✓ 已切换预设：" + label);
+    });
+  });
+
+  document.getElementById("runDirectBtn").addEventListener("click", async () => {
+    const mode = document.getElementById("directModeSelect").value;
+    const owned = document.getElementById("directOwnedInput").value.trim();
+    if (mode === "work" && !owned) {
+      showToast("写代码模式必须填写专属可写文件领地");
+      return;
+    }
+    const boundWs = latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.active_workspace_dir : "";
+    const wsDir = document.getElementById("directWorkspaceInput").value.trim() || boundWs || ".";
+    document.getElementById("directRunHint").textContent = "执行中，请稍候...";
+    const payload = {
+      slot_id: document.getElementById("directSlotSelect").value,
+      mode,
+      workspace_dir: wsDir,
+      owned_paths: owned,
+      prompt: document.getElementById("directPromptInput").value.trim() || "只回复这一句: GPT 已接通",
+      wait: mode === "check"
+    };
+    const snap = await callServerTool("app_run_direct_task", { payload });
+    document.getElementById("directRunHint").textContent = "已提交，可在『账本与监控』查看详情";
+    renderDashboard(snap);
+    switchMainTab("tab-monitor");
+  });
+
+  function renderLedger(snap) {
+    const cfg = snap.settings || {};
+    const ps = snap.project_state || {};
+    const boundWs = cfg.active_workspace_dir || ps.workspace_dir || "";
+    const stateWsInp = document.getElementById("stateWorkspaceInput");
+    const directWsInp = document.getElementById("directWorkspaceInput");
+    if (boundWs && document.activeElement !== stateWsInp) stateWsInp.value = boundWs;
+    if (boundWs && !directWsInp.value.trim()) directWsInp.value = boundWs;
+
+    const stBadge = document.getElementById("stateStatusBadge");
+    const stMeta = document.getElementById("stateMetaStats");
+    const stPrev = document.getElementById("statePreviewBox");
+    if (ps.status === "ready") {
+      stBadge.className = "pill pill-green";
+      stBadge.textContent = "账本已就绪";
+      stMeta.textContent = `活跃区 ${ps.active_chars} 字 (约 ${ps.est_active_tokens} Token) · 归档省流 ${ps.archive_chars} 字 · 更新于 ${ps.updated_at || "刚刚"}`;
+      stPrev.textContent = ps.content || ps.preview || "";
+    } else if (ps.status === "template") {
+      stBadge.className = "pill pill-amber";
+      stBadge.textContent = "仅空白模板";
+      stMeta.textContent = "检测到未填充的空白模板，请点击下方『扫描代码库生成 / 完善 STATE.md』";
+      stPrev.textContent = ps.content || ps.preview || "";
+    } else if (ps.status === "missing") {
+      stBadge.className = "pill pill-amber";
+      stBadge.textContent = "未建立账本";
+      stMeta.textContent = `目录内尚无 ${ps.state_doc_path || "docs/STATE.md"}，开工护栏将先拦截并引导建档`;
+      stPrev.textContent = "（尚无内容，点击『扫描代码库生成 / 完善 STATE.md』一键建档）";
+    } else if (ps.status === "invalid_workspace") {
+      stBadge.className = "pill pill-red";
+      stBadge.textContent = "目录不存在";
+      stMeta.textContent = ps.error || "请检查输入的项目路径";
+      stPrev.textContent = "";
+    } else {
+      stBadge.className = "pill";
+      stBadge.textContent = "未设置目录";
+      stMeta.textContent = "绑定项目根目录后可一键扫描代码建档、预览账本与仅凭账本续接";
+      stPrev.textContent = "";
+    }
+  }
+
+  function renderMonitor(snap) {
+    // Render Locks Table
+    const locksBody = document.getElementById("locksTableBody");
+    const locks = snap.locks || [];
+    if (!locks.length) {
+      locksBody.innerHTML = '<tr><td colspan="7" style="color:var(--text-dim);text-align:center;">当前无活跃文件领地锁</td></tr>';
+    } else {
+      locksBody.innerHTML = locks.map(l => `
+        <tr>
+          <td><span class="code-chip">${esc(l.task_id)}</span></td>
+          <td><span class="pill ${l.engine === 'codex' ? 'pill-green' : 'pill-blue'}">${esc(l.engine)}</span></td>
+          <td>${esc(l.worker_name)}</td>
+          <td>${(l.owned_paths || []).map(p => `<span class="code-chip">${esc(p)}</span>`).join("")}</td>
+          <td><span class="code-chip">${esc(l.state_doc_path)}</span></td>
+          <td>${esc(String(l.held_seconds || 0))}s</td>
+          <td><button class="btn-sm" data-lock-release="${esc(l.task_id)}">释放锁</button></td>
+        </tr>
+      `).join("");
+    }
+
+    // Render Tasks Feed
+    const feedEl = document.getElementById("tasksFeedContainer");
+    const tasks = snap.tasks || [];
+    if (!tasks.length) {
+      feedEl.innerHTML = '<div style="color:var(--text-dim);text-align:center;padding:14px 0;">暂无蜂群任务记录</div>';
+    } else {
+      feedEl.innerHTML = tasks.map(t => {
+        let badgeCls = "";
+        if (t.status === "running") badgeCls = "pill-amber";
+        else if (t.status === "completed") badgeCls = "pill-green";
+        else if (t.status === "native_delegated") badgeCls = "pill-blue";
+        else if (t.status === "failed" || t.status === "boundary_violation") badgeCls = "pill-red";
+
+        const violHtml = (t.boundary_violations && t.boundary_violations.length)
+          ? `<div style="margin-top:6px;color:var(--red-text);font-weight:600;">越界修改告警：${t.boundary_violations.map(esc).join(", ")}</div>`
+          : "";
+        const changedHtml = (t.changed_files && t.changed_files.length)
+          ? `<div style="margin-top:5px;">改动文件：${t.changed_files.map(f => `<span class="code-chip">${esc(f)}</span>`).join("")}</div>`
+          : "";
+
+        return `
+          <div class="task-box" id="queue-${esc(t.task_id)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                <strong>${esc(t.title)}</strong>
+                <span class="pill ${badgeCls}">${esc(t.status)}</span>
+                <span class="code-chip">${esc(t.mode)}</span>
+                <span class="card-meta">槽位 ${esc(t.slot_label || t.slot_id)} · 模型 ${esc(t.model)} · 思考 ${esc(t.reasoning_effort)}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="card-meta">Token: ${fmtTokens((t.in_tokens || 0) + (t.out_tokens || 0))}</span>
+                <span class="elapsed">${formatElapsed(t)}</span>
+                ${t.status === "running" ? `<button class="btn-danger btn-sm" data-task-cancel="${esc(t.task_id)}">终止</button>` : ""}
+              </div>
+            </div>
+            ${t.status === "running" ? `<div class="log-tail truncate" title="${esc(workerLog(t))}">${esc(workerLog(t))}</div>` : ""}
+            ${changedHtml}
+            ${violHtml}
+            ${t.error ? `<div style="margin-top:6px;color:var(--red-text);white-space:pre-wrap;font-size:11.5px;">${esc(t.error)}</div>` : ""}
+            ${t.summary ? `<div style="margin-top:6px;color:var(--text-sec);white-space:pre-wrap;font-size:12px;">${esc(t.summary.slice(0, 600))}</div>` : ""}
+          </div>
+        `;
+      }).join("");
+    }
+  }
+
+  // ---------------- Tab 3: Project STATE.md Ledger Actions ----------------
+  document.getElementById("inspectStateBtn").addEventListener("click", async () => {
+    const ws = document.getElementById("stateWorkspaceInput").value.trim();
+    if (!ws) {
+      showToast("请先输入项目根目录路径");
+      return;
+    }
+    const snap = await callServerTool("app_manage_state_doc", { action: "inspect", workspace_dir: ws });
+    document.getElementById("directWorkspaceInput").value = ws;
+    renderDashboard(snap, { syncLedger: true });
+    if (snap && snap.project_state && snap.project_state.ok !== false) {
+      showToast("✓ 已绑定项目目录并同步账本状态：" + (snap.project_state.status_label || ""));
+    }
+  });
+
+  document.getElementById("scanAndInitStateBtn").addEventListener("click", async () => {
+    const ws = document.getElementById("stateWorkspaceInput").value.trim() ||
+      (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.active_workspace_dir : "");
+    if (!ws) {
+      showToast("请先在上方输入框填写目标项目目录路径");
+      return;
+    }
+    const btn = document.getElementById("scanAndInitStateBtn");
+    btn.disabled = true;
+    btn.textContent = "扫描中...";
+    try {
+      const snap = await callServerTool("app_manage_state_doc", { action: "scan_init", workspace_dir: ws });
+      document.getElementById("directWorkspaceInput").value = ws;
+      renderDashboard(snap, { syncLedger: true });
+      if (snap && snap.operation && snap.operation.ok) {
+        const promptText =
+          `请作为项目总指挥，先完整通读项目目录 \`${ws}\` 的核心源码与刚生成的 \`docs/STATE.md\` 骨架，` +
+          `把项目的真实业务目标、核心架构、已锁死的跨模块接口契约（路由/数据结构/错误码）以及当前进度补全并保存到 \`docs/STATE.md\`（旧记录统一放进 <!-- ARCHIVE_START --> 归档区）。` +
+          `完成建档后先向我汇报文档摘要，等待我确认后再开工。`;
+        await sendToGemini(promptText, "✓ 已扫描生成账本骨架，并通知左侧 Gemini 通读代码补全契约");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "扫描代码库生成 / 完善 STATE.md";
+    }
+  });
+
+  document.getElementById("resumeByStateBtn").addEventListener("click", async () => {
+    const ws = document.getElementById("stateWorkspaceInput").value.trim() ||
+      (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.active_workspace_dir : "");
+    const targetDesc = ws ? `项目 \`${ws}\` 中的 \`docs/STATE.md\`` : "当前项目中的 `docs/STATE.md`";
+    const promptText =
+      `【仅凭账本无缝续接】请直接读取 ${targetDesc} 的活跃区（不要回翻冗长历史对话废话），` +
+      `用 3 句话确认当前项目进度与锁死契约，然后告诉我下一步计划，等我拍板或直接按三档路由推进下一个里程碑。`;
+    await sendToGemini(promptText, "✓ 已发送『仅凭账本续接』指令至左侧 Gemini");
+  });
+
+  document.getElementById("toggleStatePreviewBtn").addEventListener("click", () => {
+    const box = document.getElementById("statePreviewBox");
+    const btn = document.getElementById("toggleStatePreviewBtn");
+    const isOpen = box.style.display === "block";
+    box.style.display = isOpen ? "none" : "block";
+    btn.textContent = isOpen ? "展开预览" : "收起预览";
+  });
+
+  // ---------------- Monitor & Direct Task Actions ----------------
+  document.getElementById("locksTableBody").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-lock-release]");
+    if (!btn) return;
+    const snap = await callServerTool("app_manage_task_or_lock", { action: "release_lock", target_id: btn.dataset.lockRelease });
+    renderDashboard(snap);
+    showToast("已释放指定文件领地锁");
+  });
+
+  document.getElementById("clearAllLocksBtn").addEventListener("click", async () => {
+    const snap = await callServerTool("app_manage_task_or_lock", { action: "clear_locks", target_id: "" });
+    renderDashboard(snap);
+    showToast("已清空所有残留领地锁");
+  });
+
+  async function handleTaskCancel(ev) {
+    const btn = ev.target.closest("button[data-task-cancel]");
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      const snap = await callServerTool("app_manage_task_or_lock", { action: "cancel_task", target_id: btn.dataset.taskCancel });
+      renderDashboard(snap);
+      if (snap?.operation?.ok) showToast("已终止该任务并释放锁");
+    } catch (error) {
+      showToast("终止任务失败：" + error.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  document.getElementById("tasksFeedContainer").addEventListener("click", handleTaskCancel);
+  const liveWorkers = document.getElementById("liveWorkers");
+  liveWorkers.addEventListener("click", handleTaskCancel);
+  liveWorkers.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-live-monitor]");
+    if (!btn) return;
+    switchMainTab("tab-monitor");
+    const queue = document.getElementById("taskQueueCard");
+    queue.focus({ preventScroll: true });
+    const task = document.getElementById(`queue-${btn.closest(".worker-row").dataset.taskId}`);
+    (task || queue).scrollIntoView({ block: "nearest" });
+  });
+
+
+  // ---------------- UI Rendering ----------------
+  function renderDashboard(snap, { syncControls = false, syncLedger = false, silent = false } = {}) {
+    if (!snap || !snap.summary) return;
+    const operation = snap.operation;
+    if (snap.live_status?.server_time < latestSnapshot?.live_status?.server_time) {
+      if (!syncControls && !syncLedger) return;
+      snap = latestSnapshot;
+    }
+    latestSnapshot = snap;
+    const sum = snap.summary;
+    const cfg = snap.settings || {};
+    const codexOn = cfg.codex_enabled !== false;
+    const connected = transportMode === "mcp_app" || transportMode === "http";
+    const live = getLiveWorkers(snap);
+    const updateControls = connected && (syncControls || (
+      !dashboardControlsReady && !editedBeforeFirstSync && !document.activeElement?.matches(formControls)
+    ));
+    const needInitialPanels = connected && !dashboardControlsReady;
+
+    const connBadge = document.getElementById("connBadge");
+    const accountReady = connected && (!codexOn || sum.connected_slots > 0);
+    connBadge.classList.toggle("pill-green", accountReady);
+    connBadge.classList.toggle("pill-red", !connected);
+    document.getElementById("connDot").classList.toggle("online", accountReady);
+    document.getElementById("connText").textContent = !connected ? "未连接后端"
+      : !codexOn ? "纯原生模式" : accountReady ? "已连接" : "待接入账号";
+    const quickBtn = document.getElementById("quickToggleEngineBtn");
+    quickBtn.textContent = codexOn ? "Codex 引擎 · 开启" : "Codex 引擎 · 关闭";
+    quickBtn.setAttribute("aria-pressed", String(codexOn));
+    document.getElementById("letGeminiDispatchBtn").title = codexOn ? "让 Gemini 调度 GPT 蜂群" : "让 Gemini 调度原生蜂群";
+
+    const connectionSummary = connected
+      ? `${codexOn ? `槽位 ${sum.connected_slots}/${sum.total_slots} 已接入` : "纯 Antigravity 原生模式"} · ${snap.codex_installed ? "CLI 就绪" : "未检测到 CLI"} · 活跃任务 ${sum.active_tasks}`
+      : "未连接 MCP 或本地控制台服务";
+    document.getElementById("subStatusText").textContent = connectionSummary;
+    const policySummary = renderStrategy(snap, updateControls);
+    document.getElementById("policySummaryLine").textContent = connected ? policySummary : "";
+    document.getElementById("policyDivider").hidden = !connected;
+    document.getElementById("liveIdleInfo").title = connected ? `${connectionSummary} · ${policySummary}` : connectionSummary;
+    renderLiveStatus(live);
+    renderSystemStatus(snap, live, connected);
+
+    // The recurring updates leave editable fields and their option lists intact.
+    if (updateControls || needInitialPanels) {
+      renderLedger(snap);
+      renderSlots(snap.slots || []);
+      dashboardControlsReady = true;
+    } else {
+      if (syncLedger) renderLedger(snap);
+      syncOAuthCards(snap.slots || []);
+    }
+    renderKpis(sum);
+    renderMonitor(snap);
+    scheduleDashboardPoll();
+
+    if (!silent && operation?.error) {
+      showToast("⚠️ " + operation.error);
+    } else if (!silent && operation?.message) {
+      showToast(operation.message);
+    }
+  }
+
+  // ---------------- Tab & Sub-tab Switching ----------------
+  function switchMainTab(tabId) {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabId));
+    document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === tabId));
+  }
+
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => switchMainTab(btn.dataset.tab));
+  });
+
+  document.getElementById("jumpToPolicyBtn").addEventListener("click", () => switchMainTab("tab-strategy"));
+
+  function switchSubTab(subId) {
+    document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("active", b.dataset.subtab === subId));
+    document.querySelectorAll(".sub-pane").forEach(p => p.classList.toggle("active", p.id === subId));
+  }
+
+  document.querySelectorAll(".seg-btn").forEach(btn => {
+    btn.addEventListener("click", () => switchSubTab(btn.dataset.subtab));
+  });
+
+  // ---------------- Header Actions ----------------
+  document.getElementById("quickToggleEngineBtn").addEventListener("click", async () => {
+    const cur = latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.codex_enabled !== false : true;
+    const next = !cur;
+    const snap = await callServerTool("app_update_settings", { settings: { codex_enabled: next } });
+    renderDashboard(snap, { syncControls: true });
+    showToast(next ? "已开启外部 Codex / API 蜂群引擎" : "已切换为纯 Antigravity 原生蜂群模式");
+  });
+
+  document.getElementById("refreshAllBtn").addEventListener("click", async () => {
+    showToast("正在刷新全部槽位状态与模型列表...");
+    const snap = await callServerTool("app_refresh_all", {});
+    renderDashboard(snap, { syncControls: true });
+    showToast("全部槽位状态已刷新");
+  });
+
+  // ---------------- Unified Send-to-Gemini Helper ----------------
+  async function sendToGemini(promptText, okToast) {
+    if (transportMode === "mcp_app") {
+      try {
+        await sendPostMessageRpc("ui/message", {
+          role: "user",
+          content: [{ type: "text", text: promptText }]
+        }, 2000);
+        showToast(okToast || "✓ 指令已发送至左侧 Gemini 会话");
+        return;
+      } catch (_) {}
+    }
+    const ok = await copyText(promptText);
+    showToast(ok ? "指令已复制到剪贴板，可直接粘贴给左侧 Gemini" : promptText);
+  }
+
+  document.getElementById("letGeminiDispatchBtn").addEventListener("click", async () => {
+    const cfg = latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings : {};
+    const codexOn = cfg.codex_enabled !== false;
+    const wsHint = cfg.active_workspace_dir ? `项目 \`${cfg.active_workspace_dir}\` 的 ` : "";
+    const revIsGemini = cfg.review_slot_id === "antigravity";
+    const iqcPart = revIsGemini
+      ? "完工后唤醒内置只读 iqc-auditor（Gemini 原生）巡检"
+      : "完工后按控制台终审配置执行独立只读 IQC 巡检";
+    const promptText = codexOn
+      ? `请作为总指挥先读取（若无则扫描代码初始化）${wsHint}docs/STATE.md 项目状态主文档，把接下来的工作按互不重叠的 owned_paths 文件领地拆单，使用 gpt-prompt-architect 规范转译后调用 dispatch_swarm_tasks 派发给 GPT 蜂群并行施工；${iqcPart}，通过后由你更新 docs/STATE.md 并把旧记录折叠进归档区向我汇报。`
+      : `当前已关闭外部 Codex 开关（纯原生蜂群模式）。请作为总指挥先读取（若无则扫描代码初始化）${wsHint}docs/STATE.md，按互不重叠的 owned_paths 申请文件领地锁并委派内置 native-worker 子代理并行施工；${iqcPart}，通过后由你更新 docs/STATE.md 向我汇报。`;
+    await sendToGemini(promptText, "✓ 已将总指挥调度指令发送至左侧 Gemini 会话");
+  });
+
+  initTransport();
+
+})();
+</script>
+</body>
+</html>
