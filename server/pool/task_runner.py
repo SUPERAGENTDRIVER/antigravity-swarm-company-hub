@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import subprocess
@@ -20,7 +21,7 @@ except ImportError:  # pragma: no cover
 from .models import AccountSlot, SwarmTaskItem
 from .codex_cli import _kill_process_tree, discover_codex_binary
 from prompt_compiler import compile_review_prompt, compile_worker_prompt
-from state_manager import inspect_state_doc, scan_and_init_state_doc
+from state_manager import inspect_state_doc, pick_workspace_directory, scan_and_init_state_doc
 
 _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TOML_MCP_HEADER_RE = re.compile(r"^\s*\[mcp_servers\.([^\.\]]+)\]\s*$")
@@ -199,6 +200,24 @@ class TaskRunnerMixin:
             return configured
         return "medium"
 
+    def _record_recent_workspace(self, ws_dir: str) -> List[str]:
+        """Normalize and record recent directories while the caller holds self._mutex."""
+        recent: List[str] = []
+        seen = set()
+        for entry in [ws_dir] + list(self.settings.get("recent_workspaces") or []):
+            if not entry:
+                continue
+            normalized = str(Path(entry).expanduser().resolve())
+            key = os.path.normcase(normalized)
+            if key in seen:
+                continue
+            seen.add(key)
+            recent.append(normalized)
+            if len(recent) >= 10:
+                break
+        self.settings["recent_workspaces"] = recent
+        return recent
+
     def manage_project_state_doc(
         self,
         action: str,
@@ -206,19 +225,65 @@ class TaskRunnerMixin:
         state_doc_path: str = "",
         overwrite: bool = False,
     ) -> Dict[str, Any]:
-        """Inspect or scan-initialize docs/STATE.md and persist the unified active_workspace_dir."""
+        """Manage the active project directory, recent projects, and its state ledger."""
         with self._mutex:
-            ws = (workspace_dir or "").strip() or str(self.settings.get("active_workspace_dir") or "")
             rel = (state_doc_path or "").strip() or str(self.settings.get("state_doc_path") or "docs/STATE.md")
-            if ws:
-                self.settings["active_workspace_dir"] = ws
-            if rel:
+            raw_ws = (workspace_dir or "").strip() or str(self.settings.get("active_workspace_dir") or "")
+
+        if action == "clear":
+            with self._mutex:
+                self.settings["active_workspace_dir"] = ""
+                self._save_state()
+            res = inspect_state_doc("", rel)
+            res["message"] = "已解除当前项目目录绑定"
+            return res
+
+        if action == "remove_recent":
+            raw_target = (workspace_dir or "").strip()
+            if not raw_target:
+                return {"ok": False, "error": "请提供要移除的项目目录路径"}
+            target = os.path.normcase(str(Path(raw_target).expanduser().resolve()))
+            with self._mutex:
+                self.settings["recent_workspaces"] = [
+                    entry for entry in self.settings.get("recent_workspaces") or []
+                    if os.path.normcase(str(Path(entry).expanduser().resolve())) != target
+                ]
+                self._save_state()
+                return {
+                    "ok": True,
+                    "recent_workspaces": list(self.settings.get("recent_workspaces") or []),
+                    "message": "已从最近项目列表移除",
+                }
+
+        if action == "pick_folder":
+            pick_res = pick_workspace_directory(initial_dir=raw_ws)
+            if not pick_res.get("ok") or not pick_res.get("selected"):
+                return pick_res
+            chosen = str(pick_res.get("workspace_dir") or "").strip()
+            with self._mutex:
+                self.settings["active_workspace_dir"] = chosen
+                self._record_recent_workspace(chosen)
                 self.settings["state_doc_path"] = rel
-            self._save_state()
+                self._save_state()
+            info = inspect_state_doc(chosen, rel)
+            info["selected"] = True
+            info["cancelled"] = False
+            info["message"] = f"已选择项目目录并抓取账本：{info.get('status_label', '')}"
+            return info
+
+        if raw_ws:
+            ws_path = Path(raw_ws).expanduser().resolve()
+            if ws_path.is_dir():
+                raw_ws = str(ws_path)
+                with self._mutex:
+                    self.settings["active_workspace_dir"] = raw_ws
+                    self._record_recent_workspace(raw_ws)
+                    self.settings["state_doc_path"] = rel
+                    self._save_state()
 
         if action == "scan_init":
-            return scan_and_init_state_doc(ws, rel, overwrite=overwrite)
-        return inspect_state_doc(ws, rel)
+            return scan_and_init_state_doc(raw_ws, rel, overwrite=overwrite)
+        return inspect_state_doc(raw_ws, rel)
 
     def _check_state_doc_gate(self, workspace_dir: str, state_doc_path: str) -> Optional[str]:
         if not bool(self.settings.get("require_state_doc", True)):

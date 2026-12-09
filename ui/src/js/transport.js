@@ -31,7 +31,9 @@
         reasoning_effort: "auto",
         max_parallel_workers: 0,
         allow_nested_subagents: false,
-        inject_guardrails: true
+        inject_guardrails: true,
+        active_workspace_dir: "",
+        recent_workspaces: []
       },
       summary: {
         total_slots: 0,
@@ -48,6 +50,7 @@
       model_options: [],
       locks: [],
       tasks: [],
+      ide_workspaces: [],
       operation: reason ? { ok: false, error: reason } : undefined
     };
   }
@@ -141,7 +144,7 @@
       try {
         await sendPostMessageRpc("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "gpt-swarm-console", version: "1.2.0" },
+          appInfo: { name: "gpt-swarm-console", version: "1.3.1" },
           appCapabilities: { availableDisplayModes: ["inline"] }
         }, 5000);
         window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
@@ -184,9 +187,9 @@
     renderDashboard(makeEmptyState("当前未连接 MCP 或本地控制台服务，请通过 Antigravity 或 install.py --preview 打开。"));
   }
 
-  async function callServerTool(name, args) {
+  async function callServerTool(name, args, timeoutMs = 30000) {
     if (transportMode === "mcp_app") {
-      const res = await sendPostMessageRpc("tools/call", { name, arguments: args || {} }, 30000);
+      const res = await sendPostMessageRpc("tools/call", { name, arguments: args || {} }, timeoutMs);
       if (res && res.structuredContent) return res.structuredContent;
       return res;
     }

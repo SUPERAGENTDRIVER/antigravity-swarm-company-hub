@@ -12,10 +12,169 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from prompt_compiler import ARCHIVE_SPLIT_RE
+
+
+_FOLDER_PICKER_LOCK = threading.Lock()
+
+
+def pick_workspace_directory(initial_dir: str = "", title: str = "选择目标项目文件夹") -> Dict[str, Any]:
+    """Open a native folder picker in a child process, with platform fallbacks."""
+    if not _FOLDER_PICKER_LOCK.acquire(blocking=False):
+        return {
+            "ok": False,
+            "busy": True,
+            "selected": False,
+            "cancelled": False,
+            "workspace_dir": "",
+            "error": "已有文件夹选择窗口正在打开，请先完成或关闭当前选择框",
+        }
+    try:
+        init_dir = ""
+        if initial_dir:
+            candidate = Path(initial_dir).expanduser()
+            if candidate.is_dir():
+                init_dir = str(candidate.resolve())
+
+        def run_picker(args: List[str], env: Dict[str, str] | None = None) -> subprocess.CompletedProcess:
+            options: Dict[str, Any] = {
+                "capture_output": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 180,
+            }
+            if sys.platform == "win32":
+                options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if env is not None:
+                options["env"] = env
+            return subprocess.run(args, **options)
+
+        tk_script = '''
+import sys
+import tkinter as tk
+from tkinter import filedialog
+
+sys.stdout.reconfigure(encoding="utf-8")
+title, init_dir = sys.argv[1], sys.argv[2]
+root = tk.Tk()
+try:
+    root.withdraw()
+    root.attributes("-topmost", True)
+    root.lift()
+    root.focus_force()
+    root.update()
+    chosen = filedialog.askdirectory(
+        parent=root, title=title, initialdir=init_dir or None, mustexist=True
+    )
+finally:
+    root.destroy()
+print("PICKED:" + (chosen if isinstance(chosen, str) else ""), flush=True)
+'''
+        prefix = "PICKED:"
+        try:
+            result = run_picker([sys.executable, "-B", "-c", tk_script, title, init_dir])
+        except OSError:
+            result = None
+
+        if result is None or result.returncode != 0:
+            if sys.platform == "win32":
+                ps_script = '''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+try {
+    $dialog.SelectedPath = $env:SWARM_PICKER_INITIAL_DIR
+    $dialog.Description = $env:SWARM_PICKER_TITLE
+    $dialog.ShowNewFolderButton = $false
+    $chosen = ''
+    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        $chosen = $dialog.SelectedPath
+    }
+    [Console]::WriteLine('PICKED:' + $chosen)
+} finally {
+    $dialog.Dispose()
+}
+'''
+                picker_env = dict(os.environ)
+                picker_env["SWARM_PICKER_TITLE"] = title
+                picker_env["SWARM_PICKER_INITIAL_DIR"] = init_dir
+                result = run_picker(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+                     "-WindowStyle", "Hidden", "-Command", ps_script],
+                    env=picker_env,
+                )
+            elif sys.platform == "darwin":
+                apple_script = '''
+on run argv
+    try
+        if item 2 of argv is "" then
+            return POSIX path of (choose folder with prompt (item 1 of argv))
+        else
+            return POSIX path of (choose folder with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)))
+        end if
+    on error number -128
+        return ""
+    end try
+end run
+'''
+                prefix = ""
+                result = run_picker(["osascript", "-e", apple_script, title, init_dir])
+            else:
+                prefix = ""
+                if shutil.which("zenity"):
+                    args = ["zenity", "--file-selection", "--directory", "--title", title]
+                    if init_dir:
+                        args.extend(["--filename", os.path.join(init_dir, "")])
+                elif shutil.which("kdialog"):
+                    args = ["kdialog", "--getexistingdirectory", init_dir, "--title", title]
+                else:
+                    raise RuntimeError("无法打开文件夹选择窗口：tkinter 不可用，且未找到 zenity 或 kdialog")
+                result = run_picker(args)
+                # Both Linux dialogs use status 1 for user cancellation.
+                if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+                    result = subprocess.CompletedProcess(args, 0, "", result.stderr)
+
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or f"文件夹选择进程退出码: {result.returncode}")
+        output = result.stdout
+        if prefix:
+            marker = output.find(prefix)
+            if marker < 0:
+                raise RuntimeError("文件夹选择进程未返回有效结果")
+            output = output[marker + len(prefix):]
+        chosen = output.rstrip("\r\n")
+        if not chosen:
+            return {
+                "ok": True,
+                "selected": False,
+                "cancelled": True,
+                "workspace_dir": "",
+                "message": "已取消选择文件夹",
+            }
+        chosen_path = str(Path(chosen).expanduser().resolve())
+        if not Path(chosen_path).is_dir():
+            raise ValueError(f"所选项目目录不存在: {chosen_path}")
+        return {
+            "ok": True,
+            "selected": True,
+            "cancelled": False,
+            "workspace_dir": chosen_path,
+            "message": f"已选择项目目录: {chosen_path}",
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "selected": False, "cancelled": False, "workspace_dir": "", "error": "选择文件夹超时（180 秒）"}
+    except Exception as exc:
+        return {"ok": False, "selected": False, "cancelled": False, "workspace_dir": "", "error": str(exc)}
+    finally:
+        _FOLDER_PICKER_LOCK.release()
 
 
 IGNORE_DIRS = {
@@ -58,6 +217,7 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
         return {
             "ok": True,
             "workspace_dir": "",
+            "project_name": "",
             "state_doc_path": state_doc_path,
             "workspace_exists": False,
             "exists": False,
@@ -82,6 +242,7 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
             "ok": False,
             "error": f"项目目录不存在: {ws_path}",
             "workspace_dir": str(ws_path),
+            "project_name": "",
             "state_doc_path": rel,
             "workspace_exists": False,
             "exists": False,
@@ -97,10 +258,34 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
             "content": "",
         }
 
+    try:
+        full.relative_to(ws_path)
+    except ValueError:
+        return {
+            "ok": False,
+            "error": "状态文档路径必须位于项目目录内部",
+            "workspace_dir": str(ws_path),
+            "project_name": ws_path.name,
+            "state_doc_path": rel,
+            "workspace_exists": True,
+            "exists": False,
+            "status": "invalid_workspace",
+            "status_label": "路径越界",
+            "is_valid": False,
+            "active_chars": 0,
+            "archive_chars": 0,
+            "total_chars": 0,
+            "est_active_tokens": 0,
+            "updated_at": "",
+            "preview": "",
+            "content": "",
+        }
+
     if not full.is_file():
         return {
             "ok": True,
             "workspace_dir": str(ws_path),
+            "project_name": ws_path.name,
             "state_doc_path": rel,
             "full_path": str(full),
             "workspace_exists": True,
@@ -135,6 +320,7 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
     return {
         "ok": True,
         "workspace_dir": str(ws_path),
+        "project_name": ws_path.name,
         "state_doc_path": rel,
         "full_path": str(full),
         "workspace_exists": True,

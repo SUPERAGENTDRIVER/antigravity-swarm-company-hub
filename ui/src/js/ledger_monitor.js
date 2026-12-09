@@ -1,11 +1,80 @@
-  function renderLedger(snap) {
+  const workspaceInputIds = ["globalWorkspaceInput", "stateWorkspaceInput", "directWorkspaceInput"];
+  let lastRenderedWorkspacePath;
+  let folderPicking = false;
+
+  function samePath(a, b) {
+    if (!a || !b) return a === b;
+    const windowsPath = /^[\\/]*[a-z]:|\\/i;
+    const normalize = p => p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const left = normalize(a);
+    const right = normalize(b);
+    return windowsPath.test(a) || windowsPath.test(b)
+      ? left.toLowerCase() === right.toLowerCase()
+      : left === right;
+  }
+
+  function shortDirLabel(p) {
+    const name = p.split(/[\\/]/).filter(Boolean).pop() || p;
+    return `${name} · ${p}`;
+  }
+
+  function syncWorkspaceInputs(path, source) {
+    for (const id of workspaceInputIds) {
+      const el = document.getElementById(id);
+      if (el && el !== source && el.value !== path) el.value = path;
+    }
+  }
+
+  function getActiveWorkspacePath() {
+    const globalInp = document.getElementById("globalWorkspaceInput");
+    if (globalInp) return globalInp.value.trim();
+    const stateInp = document.getElementById("stateWorkspaceInput");
+    if (stateInp) return stateInp.value.trim();
+    return latestSnapshot?.settings?.active_workspace_dir || "";
+  }
+
+  function renderWorkspaceChoices(snap, boundWs) {
+    const select = document.getElementById("recentWorkspaceSelect");
+    if (!select || document.activeElement === select) return;
+
+    const uniquePaths = paths => {
+      const unique = [];
+      for (const path of paths || []) {
+        if (path && !unique.some(other => samePath(path, other))) unique.push(path);
+      }
+      return unique;
+    };
+    const openPaths = uniquePaths(snap.ide_workspaces);
+    const recentPaths = uniquePaths(snap.settings?.recent_workspaces).filter(path =>
+      !openPaths.some(open => samePath(open, path))
+    );
+    const group = (label, paths) => {
+      if (!paths.length) return "";
+      const options = paths.map(path => {
+        const prefix = samePath(path, boundWs) ? "✓ " : "";
+        return `<option value="${esc(path)}">${prefix}${esc(shortDirLabel(path))}</option>`;
+      }).join("");
+      return `<optgroup label="${label}">${options}</optgroup>`;
+    };
+    const placeholder = openPaths.length || recentPaths.length ? "切换工作区 / 最近项目..." : "暂无打开或最近项目";
+    select.innerHTML = `<option value="">${placeholder}</option>` +
+      group("当前打开的工作区", openPaths) + group("最近管理过的项目", recentPaths);
+  }
+
+  function renderLedger(snap, { forceInputSync = false } = {}) {
     const cfg = snap.settings || {};
     const ps = snap.project_state || {};
-    const boundWs = cfg.active_workspace_dir || ps.workspace_dir || "";
-    const stateWsInp = document.getElementById("stateWorkspaceInput");
-    const directWsInp = document.getElementById("directWorkspaceInput");
-    if (boundWs && document.activeElement !== stateWsInp) stateWsInp.value = boundWs;
-    if (boundWs && !directWsInp.value.trim()) directWsInp.value = boundWs;
+    const boundWs = cfg.active_workspace_dir ?? ps.workspace_dir ?? "";
+    if (forceInputSync || boundWs !== lastRenderedWorkspacePath) {
+      const hasDraft = lastRenderedWorkspacePath === undefined &&
+        workspaceInputIds.some(id => document.getElementById(id)?.value);
+      if (forceInputSync || !hasDraft) syncWorkspaceInputs(boundWs);
+      lastRenderedWorkspacePath = boundWs;
+    }
+    renderWorkspaceChoices(snap, boundWs);
+
+    const clearBtn = document.getElementById("clearWorkspaceBtn");
+    if (clearBtn) clearBtn.disabled = !boundWs;
 
     const stBadge = document.getElementById("stateStatusBadge");
     const stMeta = document.getElementById("stateMetaStats");
@@ -32,9 +101,14 @@
       stPrev.textContent = "";
     } else {
       stBadge.className = "pill";
-      stBadge.textContent = "未设置目录";
+      stBadge.textContent = "未选择项目";
       stMeta.textContent = "绑定项目根目录后可一键扫描代码建档、预览账本与仅凭账本续接";
       stPrev.textContent = "";
+    }
+    const globalBadge = document.getElementById("globalWorkspaceBadge");
+    if (globalBadge) {
+      globalBadge.className = stBadge.className;
+      globalBadge.textContent = stBadge.textContent;
     }
   }
 
@@ -104,35 +178,121 @@
     }
   }
 
-  // ---------------- Tab 3: Project STATE.md Ledger Actions ----------------
-  document.getElementById("inspectStateBtn").addEventListener("click", async () => {
-    const ws = document.getElementById("stateWorkspaceInput").value.trim();
+  // ---------------- Workspace Binding & Project STATE.md Ledger Actions ----------------
+  async function bindWorkspacePath(ws, { quiet = false } = {}) {
     if (!ws) {
-      showToast("请先输入项目根目录路径");
-      return;
+      if (!quiet) showToast("请先输入项目根目录路径");
+      return null;
     }
-    const snap = await callServerTool("app_manage_state_doc", { action: "inspect", workspace_dir: ws });
-    document.getElementById("directWorkspaceInput").value = ws;
-    renderDashboard(snap, { syncLedger: true });
-    if (snap && snap.project_state && snap.project_state.ok !== false) {
-      showToast("✓ 已绑定项目目录并同步账本状态：" + (snap.project_state.status_label || ""));
+    let snap;
+    let error;
+    try {
+      snap = await callServerTool("app_manage_state_doc", { action: "inspect", workspace_dir: ws });
+      if (snap?.operation?.ok) {
+        renderDashboard(snap, { syncLedger: true, silent: quiet });
+        if (!quiet) showToast("✓ 已绑定项目目录并同步账本状态：" + (snap.operation.status_label || ""));
+        return snap;
+      }
+      error = snap?.operation?.error || "项目目录绑定失败，请检查目标项目路径";
+    } catch (err) {
+      error = err.message;
     }
+    if (!quiet) showToast("⚠️ " + error);
+    // The dispatch caller checks project_state for the outcome of this binding attempt.
+    return { ...snap, project_state: { ...snap?.operation, ok: false, error } };
+  }
+
+  async function pickWorkspaceFolder() {
+    if (folderPicking) return "";
+    folderPicking = true;
+    const buttons = ["pickWorkspaceBtn", "tabPickWorkspaceBtn"]
+      .map(id => document.getElementById(id))
+      .filter(Boolean)
+      .map(btn => ({ btn, content: btn.innerHTML }));
+    for (const { btn } of buttons) {
+      btn.disabled = true;
+      btn.textContent = "选择中...";
+    }
+    try {
+      const snap = await callServerTool("app_manage_state_doc", {
+        action: "pick_folder",
+        workspace_dir: getActiveWorkspacePath()
+      }, 180000);
+      const op = snap?.operation;
+      const selected = op?.ok && op.selected;
+      renderDashboard(snap, { syncLedger: Boolean(selected) });
+      return selected ? (snap.settings?.active_workspace_dir || op.workspace_dir) : "";
+    } catch (err) {
+      showToast("⚠️ 选择文件夹失败：" + err.message);
+      return "";
+    } finally {
+      folderPicking = false;
+      for (const { btn, content } of buttons) {
+        btn.disabled = false;
+        btn.innerHTML = content;
+      }
+    }
+  }
+
+  async function clearWorkspaceBinding() {
+    try {
+      const snap = await callServerTool("app_manage_state_doc", { action: "clear" });
+      renderDashboard(snap, { syncLedger: Boolean(snap?.operation?.ok) });
+    } catch (err) {
+      showToast("⚠️ 解绑项目失败：" + err.message);
+    }
+  }
+
+  for (const id of ["pickWorkspaceBtn", "tabPickWorkspaceBtn"]) {
+    document.getElementById(id)?.addEventListener("click", pickWorkspaceFolder);
+  }
+  for (const id of ["bindWorkspaceBtn", "inspectStateBtn"]) {
+    document.getElementById(id)?.addEventListener("click", () => bindWorkspacePath(getActiveWorkspacePath()));
+  }
+  document.getElementById("clearWorkspaceBtn")?.addEventListener("click", clearWorkspaceBinding);
+  document.getElementById("jumpToLedgerBtn")?.addEventListener("click", () => {
+    switchMainTab("tab-monitor");
+    const box = document.getElementById("statePreviewBox");
+    box.style.display = "block";
+    document.getElementById("toggleStatePreviewBtn").textContent = "收起预览";
+    box.scrollIntoView({ block: "nearest" });
   });
 
-  document.getElementById("scanAndInitStateBtn").addEventListener("click", async () => {
-    const ws = document.getElementById("stateWorkspaceInput").value.trim() ||
-      (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.active_workspace_dir : "");
-    if (!ws) {
-      showToast("请先在上方输入框填写目标项目目录路径");
-      return;
+  const recentWorkspaceSelect = document.getElementById("recentWorkspaceSelect");
+  recentWorkspaceSelect?.addEventListener("change", () => {
+    const ws = recentWorkspaceSelect.value;
+    if (ws) {
+      recentWorkspaceSelect.value = "";
+      recentWorkspaceSelect.blur();
+      return bindWorkspacePath(ws);
     }
+  });
+  recentWorkspaceSelect?.addEventListener("blur", () => {
+    if (latestSnapshot) renderWorkspaceChoices(latestSnapshot, lastRenderedWorkspacePath);
+  });
+
+  for (const id of workspaceInputIds) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.addEventListener("input", () => syncWorkspaceInputs(el.value, el));
+    if (id !== "directWorkspaceInput") {
+      el.addEventListener("keydown", event => {
+        if (event.key !== "Enter" || event.isComposing) return;
+        event.preventDefault();
+        return bindWorkspacePath(getActiveWorkspacePath());
+      });
+    }
+  }
+
+  document.getElementById("scanAndInitStateBtn").addEventListener("click", async () => {
     const btn = document.getElementById("scanAndInitStateBtn");
     btn.disabled = true;
-    btn.textContent = "扫描中...";
     try {
+      const ws = getActiveWorkspacePath() || await pickWorkspaceFolder();
+      if (!ws) return;
+      btn.textContent = "扫描中...";
       const snap = await callServerTool("app_manage_state_doc", { action: "scan_init", workspace_dir: ws });
-      document.getElementById("directWorkspaceInput").value = ws;
-      renderDashboard(snap, { syncLedger: true });
+      renderDashboard(snap, { syncLedger: Boolean(snap?.operation?.ok) });
       if (snap && snap.operation && snap.operation.ok) {
         const promptText =
           `请作为项目总指挥，先完整通读项目目录 \`${ws}\` 的核心源码与刚生成的 \`docs/STATE.md\` 骨架，` +
@@ -140,6 +300,8 @@
           `完成建档后先向我汇报文档摘要，等待我确认后再开工。`;
         await sendToGemini(promptText, "✓ 已扫描生成账本骨架，并通知左侧 Gemini 通读代码补全契约");
       }
+    } catch (err) {
+      showToast("⚠️ 扫描项目失败：" + err.message);
     } finally {
       btn.disabled = false;
       btn.textContent = "扫描代码库生成 / 完善 STATE.md";
@@ -147,12 +309,13 @@
   });
 
   document.getElementById("resumeByStateBtn").addEventListener("click", async () => {
-    const ws = document.getElementById("stateWorkspaceInput").value.trim() ||
-      (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.active_workspace_dir : "");
-    const targetDesc = ws ? `项目 \`${ws}\` 中的 \`docs/STATE.md\`` : "当前项目中的 `docs/STATE.md`";
+    const ws = getActiveWorkspacePath();
+    const readInstruction = ws
+      ? `请直接读取项目 \`${ws}\` 中的 \`docs/STATE.md\` 活跃区。`
+      : "请先等待我提供目标项目的文件夹路径。收到后调用 `sync_project_workspace` 同步控制台，并读取该项目的 `docs/STATE.md` 活跃区。";
     const promptText =
-      `【仅凭账本无缝续接】请直接读取 ${targetDesc} 的活跃区（不要回翻冗长历史对话废话），` +
-      `用 3 句话确认当前项目进度与锁死契约，然后告诉我下一步计划，等我拍板或直接按三档路由推进下一个里程碑。`;
+      `【仅凭账本无缝续接】${readInstruction}` +
+      `请仅凭账本活跃区，用 3 句话确认当前项目进度与锁死契约，然后告诉我下一步计划，等我拍板或直接按三档路由推进下一个里程碑。`;
     await sendToGemini(promptText, "✓ 已发送『仅凭账本续接』指令至左侧 Gemini");
   });
 

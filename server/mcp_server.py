@@ -18,6 +18,7 @@ import threading
 import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote, urlparse
 
 # Ensure sibling imports resolve cleanly regardless of cwd
 SERVER_DIR = Path(__file__).resolve().parent
@@ -56,6 +57,27 @@ def resolve_data_dir() -> Path:
     return (Path.home() / ".gemini" / "swarm-company-data").resolve()
 
 
+def _file_uri_to_local_path(uri: str) -> str:
+    if not isinstance(uri, str):
+        return ""
+    uri = uri.strip()
+    try:
+        if not uri.lower().startswith("file://"):
+            return uri if os.path.isdir(uri) else ""
+
+        parsed = urlparse(uri)
+        path = unquote(parsed.path, errors="strict")
+        if not path.startswith("/") or "\x00" in path or parsed.query or parsed.fragment:
+            return ""
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            return f"\\\\{parsed.netloc}{path}" if path.lstrip("/") else ""
+        if len(path) >= 3 and path[0] == "/" and path[2] == ":":
+            return path[1:]
+        return path
+    except (OSError, ValueError):
+        return ""
+
+
 class SwarmMcpDispatcher:
     def __init__(self, pool: CodexSwarmPool) -> None:
         self.pool = pool
@@ -77,10 +99,37 @@ class SwarmMcpDispatcher:
                         "refresh_quotas": {
                             "type": "boolean",
                             "description": "是否立即向本机各 CODEX_HOME 槽位轮询刷新最新 7 天周配额。",
-                        }
+                        },
+                        "workspace_dir": {
+                            "type": "string",
+                            "description": "可选：直接绑定目标项目根目录绝对路径并自动抓取其 docs/STATE.md 状态账本",
+                        },
+                        "ide_workspaces": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "IDE 当前打开的工作区目录路径列表。",
+                        },
                     },
                 },
                 "_meta": PANE_META,
+            },
+            {
+                "name": "sync_project_workspace",
+                "description": "将蜂群控制台绑定到指定项目根目录绝对路径，并自动抓取/检查其 docs/STATE.md 项目状态账本（action=scan_init 时可扫描代码库初始化骨架）。当用户在聊天中提供目标项目文件夹位置时，总指挥应优先调用本工具双向同步控制台与账本。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace_dir": {"type": "string"},
+                        "ide_workspaces": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "IDE 当前打开的工作区目录路径列表。省略 workspace_dir 时使用同步后的当前绑定目录。",
+                        },
+                        "action": {"type": "string", "enum": ["inspect", "scan_init"], "default": "inspect"},
+                        "state_doc_path": {"type": "string", "default": "docs/STATE.md"},
+                        "overwrite": {"type": "boolean", "default": False},
+                    },
+                },
             },
             {
                 "name": "set_codex_swarm_mode",
@@ -326,7 +375,7 @@ class SwarmMcpDispatcher:
             },
             {
                 "name": "app_manage_state_doc",
-                "description": "UI internal: inspect or scan-initialize docs/STATE.md for a project directory.",
+                "description": "UI internal: manage project directories and docs/STATE.md via inspect/scan_init/pick_folder/clear/remove_recent.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -346,21 +395,68 @@ class SwarmMcpDispatcher:
     def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         args = args or {}
 
+        if name in ("open_swarm_console", "sync_project_workspace"):
+            ide_ws = args.get("ide_workspaces")
+            if isinstance(ide_ws, list) and ide_ws and hasattr(self.pool, "set_ide_workspaces"):
+                self.pool.set_ide_workspaces(ide_ws, auto_select=not bool(args.get("workspace_dir")))
+
         if name == "open_swarm_console":
+            if args.get("workspace_dir"):
+                self.pool.manage_project_state_doc(action="inspect", workspace_dir=str(args["workspace_dir"]))
             snap = (
                 self.pool.refresh_all_slots()
                 if args.get("refresh_quotas")
                 else self.pool.get_dashboard_snapshot()
             )
+            active_ws = snap["settings"].get("active_workspace_dir", "")
+            ps = snap["project_state"]
             mode_str = "已启用（混合 Gemini + Codex 多号蜂群）" if snap["settings"]["codex_enabled"] else "已关闭（纯 Antigravity 原生蜂群）"
             text = (
                 f"GPT 蜂群与多账号控制台已就绪。\n"
+                f"- 当前绑定项目：{active_ws or '未绑定'}（账本：{ps.get('status_label', '未设置')}）\n"
                 f"- Codex 外部蜂群开关：{mode_str}\n"
                 f"- 已连接 ChatGPT 账号：{snap['summary']['connected_slots']}/{snap['summary']['total_slots']}\n"
                 f"- 当前活跃任务：{snap['summary']['active_tasks']} | 持有领地锁：{len(snap['locks'])}\n"
                 f"- 全局速度档位：{snap['settings']['service_tier']}"
             )
+            if snap.get("ide_workspaces"):
+                text += f"\n- IDE 已打开工作区：{'、'.join(snap['ide_workspaces'])}"
             return self._tool_result(text, snap)
+
+        if name == "sync_project_workspace":
+            target_ws = str(args.get("workspace_dir") or "").strip() or str(
+                self.pool.settings.get("active_workspace_dir") or ""
+            )
+            op = self.pool.manage_project_state_doc(
+                action=str(args.get("action") or "inspect"),
+                workspace_dir=target_ws,
+                state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
+                overwrite=bool(args.get("overwrite", False)),
+            )
+            snap = self.pool.get_dashboard_snapshot()
+            text = (
+                f"项目目录同步结果\n"
+                f"- 目录：{op.get('workspace_dir') or target_ws or '未绑定'}\n"
+                f"- 账本状态：{op.get('status_label', '未设置')}\n"
+                f"- 活跃区字数：{op.get('active_chars', 0)}"
+            )
+            if op.get("error"):
+                text += f"\n- 错误信息：{op['error']}"
+            elif op.get("preview"):
+                text += f"\n\n账本活跃区片段\n{op['preview']}"
+            elif op.get("message"):
+                text += f"\n{op['message']}"
+            return self._tool_result(
+                text,
+                {
+                    "operation": op,
+                    "project_state": snap["project_state"],
+                    "active_workspace_dir": snap["settings"].get("active_workspace_dir", ""),
+                    "recent_workspaces": snap["settings"].get("recent_workspaces", []),
+                    "ide_workspaces": snap.get("ide_workspaces", []),
+                },
+                is_error=not op.get("ok", True),
+            )
 
         if name == "set_codex_swarm_mode":
             patch: Dict[str, Any] = {"codex_enabled": bool(args.get("codex_enabled", True))}
@@ -583,6 +679,10 @@ class StdioMcpServer:
     def __init__(self, dispatcher: SwarmMcpDispatcher) -> None:
         self.dispatcher = dispatcher
         self.client_supports_ui = True
+        self.client_supports_roots = False
+        self._server_req_seq = 1
+        self._pending_lock = threading.Lock()
+        self._pending_client_reqs: Dict[Any, Dict[str, Any]] = {}
         self._write_lock = threading.Lock()
         self._use_content_length = False
         self._rpc_pool = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="mcp-rpc")
@@ -610,8 +710,7 @@ class StdioMcpServer:
                 raw_text = body.decode("utf-8", errors="replace")
             else:
                 raw_text = stripped.decode("utf-8", errors="replace")
-            # Dispatch concurrently so long-running tool calls never block ping / UI dashboard polling
-            self._rpc_pool.submit(self._handle_raw, raw_text)
+            self._handle_raw(raw_text)
 
     def _send(self, payload: Dict[str, Any]) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -624,6 +723,46 @@ class StdioMcpServer:
                 out.write(raw + b"\n")
             out.flush()
 
+    def _call_client(
+        self, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 5.0
+    ) -> Optional[Dict[str, Any]]:
+        event = threading.Event()
+        pending: Dict[str, Any] = {"event": event}
+        with self._pending_lock:
+            cid = f"srv-{self._server_req_seq}"
+            self._server_req_seq += 1
+            self._pending_client_reqs[cid] = pending
+        try:
+            self._send({"jsonrpc": "2.0", "id": cid, "method": method, "params": params or {}})
+            if not event.wait(timeout) or pending.get("error") is not None:
+                return None
+            result = pending.get("result")
+            return result if isinstance(result, dict) else None
+        except Exception:
+            return None
+        finally:
+            with self._pending_lock:
+                self._pending_client_reqs.pop(cid, None)
+
+    def _request_client_roots(self) -> None:
+        try:
+            res = self._call_client("roots/list", {}, timeout=5.0)
+            roots = res.get("roots") if res else None
+            if not isinstance(roots, list):
+                return
+            paths = []
+            for root in roots:
+                uri = root.get("uri") if isinstance(root, dict) else None
+                if isinstance(uri, str):
+                    path = _file_uri_to_local_path(uri)
+                    if path:
+                        paths.append(path)
+            pool = self.dispatcher.pool
+            if hasattr(pool, "set_ide_workspaces"):
+                pool.set_ide_workspaces(paths, auto_select=True)
+        except Exception:
+            return
+
     def _handle_raw(self, raw_str: str) -> None:
         try:
             msg = json.loads(raw_str)
@@ -633,23 +772,45 @@ class StdioMcpServer:
             return
 
         req_id = msg.get("id")
-        method = msg.get("method", "")
-        params = msg.get("params") or {}
-
-        # Notifications have no id
-        if req_id is None:
+        if req_id is not None and "method" not in msg:
+            if isinstance(req_id, str):
+                with self._pending_lock:
+                    pending = self._pending_client_reqs.pop(req_id, None)
+                    if pending is not None:
+                        pending["result"] = msg.get("result")
+                        pending["error"] = msg.get("error")
+                        pending["event"].set()
             return
 
+        method = msg.get("method", "")
+        if req_id is None:
+            if (
+                (method == "notifications/initialized" and self.client_supports_roots)
+                or method == "notifications/roots/list_changed"
+            ):
+                self._rpc_pool.submit(self._request_client_roots)
+            return
+
+        params = msg.get("params") or {}
+        if method == "initialize":
+            self._handle_request(req_id, method, params)
+        else:
+            # Keep the reader free to receive responses even while RPC workers are waiting on the client.
+            self._rpc_pool.submit(self._handle_request, req_id, method, params)
+
+    def _handle_request(self, req_id: Any, method: str, params: Dict[str, Any]) -> None:
         try:
             if method == "initialize":
                 caps = params.get("capabilities") or {}
+                if caps.get("roots") is not None:
+                    self.client_supports_roots = True
                 exts = caps.get("extensions") or {}
                 if caps and "io.modelcontextprotocol/ui" not in exts:
                     # Keep true by default in Antigravity App, only hide app-only tools if explicitly plain CLI
                     self.client_supports_ui = True
                 result = {
                     "protocolVersion": params.get("protocolVersion") or "2025-06-18",
-                    "serverInfo": {"name": "swarm-company-hub", "version": "1.2.0"},
+                    "serverInfo": {"name": "swarm-company-hub", "version": "1.3.1"},
                     "capabilities": {
                         "tools": {"listChanged": False},
                         "resources": {"subscribe": False, "listChanged": False},

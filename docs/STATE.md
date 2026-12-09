@@ -16,7 +16,7 @@
 - **构建与检查命令**：
   - 前端构建与 JS 语法校验：`python ui/build.py`（自动拼装 `ui/console.html` 并执行 `node --check`）
   - 后端 Python 语法检查：`python -B -m py_compile server/codex_pool.py server/mcp_server.py server/prompt_compiler.py server/state_manager.py server/territory_lock.py server/wait_tasks.py server/pool/*.py ui/build.py`
-- **当前状态**：**M3 已验收交付**（高并发模块化拆分 + 独立 IQC 终审通过 + `territory_lock.py` 高并发与防漏报安全加固）。后续功能迭代请直接修改 `server/pool/*` 或 `ui/src/*`（修改前端后运行 `python ui/build.py` 生成产物）。
+- **当前状态**：**M4 已验收交付（v1.3.1）**（顶部常驻项目文件夹选择器 + 系统原生文件夹弹窗 + 自动抓取 `docs/STATE.md` + 三层自动识别 IDE 当前打开工作区 + `sync_project_workspace` 双向同步 + 「让 Gemini 调度」/「扫描建档」动态项目联动 + 独立只读 Gemini IQC 复核通过）。后续前端改动完成后需运行 `python ui/build.py` 生成产物。
 
 ## 2. 已锁死的跨模块接口契约（工蜂严禁私改）
 
@@ -84,36 +84,66 @@
    - `ui/src/js/` 6 个模块按固定顺序拼装进入同一个 `(function () { ... })();` IIFE：`transport.js` → `live_bar.js` → `slots_view.js` → `strategy_view.js` → `ledger_monitor.js` → `main.js`（各模块不得额外包裹孤立 IIFE 以保证同作用域函数互调，严禁改变任何 DOM ID、RPC 方法名或 SEP-1865 协议细节）。
    - `ui/build.py`：零依赖 Python 脚本，读取 `ui/src/` 按顺序拼装生成 `ui/console.html` 并运行 `node --check` 验语法。
 
-## 3. 并行工蜂文件领地划分表（M3 高并发波次 — 全部完工）
+### 2.5 本次新增（M4）：项目文件夹选择、自动抓取账本与模型双向同步契约
+1. **原生文件夹选择（`server/state_manager.py`）**：
+   - 新增导出 `pick_workspace_directory(initial_dir: str = "", title: str = "选择目标项目文件夹") -> Dict[str, Any]`：
+     - 使用模块级非阻塞互斥锁防止并发弹出多个系统窗口（占用时返回 `{"ok": False, "busy": True, "error": "..."}`）。
+     - 在独立子进程运行 `tkinter.filedialog.askdirectory`（隐藏根窗口、`topmost=True`、Windows 下 `CREATE_NO_WINDOW`、超时 180s），并在 `tkinter` 不可用时按系统回退（Windows PowerShell `FolderBrowserDialog` / macOS `osascript` / Linux `zenity`/`kdialog`）。
+     - 选中目录返回 `{"ok": True, "selected": True, "cancelled": False, "workspace_dir": "<resolved_abs_path>", "message": "..."}`；用户取消返回 `{"ok": True, "selected": False, "cancelled": True, "workspace_dir": "", "message": "已取消选择文件夹"}`。
+   - `inspect_state_doc` 保持 100% 向后兼容，新增字段 `"project_name"`（有效目录为 `ws_path.name`，否则 `""`）。
+2. **最近项目持久化与账本多动作（`server/codex_pool.py` + `server/pool/task_runner.py`）**：
+   - `CodexSwarmPool.settings` 新增 `"recent_workspaces": []`（最多保留 10 条规范化去重绝对路径），`update_settings` 的 `allowed_keys` 加入 `"recent_workspaces"`。
+   - `TaskRunnerMixin.manage_project_state_doc(action, workspace_dir="", state_doc_path="", overwrite=False)` 支持 5 种动作：
+     - `"inspect"`：存在有效目录则规范化保存为 `active_workspace_dir` 并置顶写入 `recent_workspaces`（≤10 条），返回 `inspect_state_doc` 结果；目录不存在时不污染 `recent_workspaces`。
+     - `"scan_init"`：先校验并持久化有效目录，再调用 `scan_and_init_state_doc`。
+     - `"pick_folder"`：调用 `pick_workspace_directory(initial_dir=ws)`；若 `selected=True`，持久化 `active_workspace_dir` 与 `recent_workspaces` 后执行 `inspect_state_doc` 并附加 `selected=True, cancelled=False` 返回；取消或失败则不改动既有绑定。
+     - `"clear"`：清空 `active_workspace_dir = ""` 并落盘，返回 `inspect_state_doc("", rel)` 附 `message`。
+     - `"remove_recent"`：从 `recent_workspaces` 移除指定路径并落盘，返回 `{"ok": True, "recent_workspaces": [...], "message": "..."}`。
+3. **MCP 工具双向同步（`server/mcp_server.py`）**：
+   - 新增模型工具 `sync_project_workspace`：入参 `workspace_dir`（必填）、`action`（`inspect` | `scan_init`，默认 `inspect`）、`state_doc_path`（默认 `docs/STATE.md`）、`overwrite`（默认 `false`）。调用 `pool.manage_project_state_doc`，返回包含账本状态与活跃区摘要的中文文本及结构化快照。
+   - 增强 `open_swarm_console`：支持可选 `workspace_dir`，非空时先执行 `manage_project_state_doc("inspect", workspace_dir=...)` 同步目标项目。
+   - `app_manage_state_doc` 透传上述 5 种 `action`；`serverInfo.version` 升级为 `"1.3.1"`。
+4. **三层自动识别 IDE 当前打开工作区契约（M4 Wave 2 新增）**：
+   - **层 1（MCP 协议自动拉取 `roots/list`）**：`server/mcp_server.py` 的 `StdioMcpServer` 支持 server→client 双向 JSON-RPC（`_pending_client_reqs`）；`initialize` 探测客户端 `capabilities.roots`，收到 `notifications/initialized` 与 `notifications/roots/list_changed` 后异步发起 `roots/list`，将 `file://` URI 规范化为本地路径并调用 `pool.set_ide_workspaces(paths, auto_select=True)`。
+   - **层 2（Gemini 主对话自动同步兜底 + 自动避开插件目录）**：
+     - `server/codex_pool.py` 新增运行态属性 `self.ide_workspaces: List[str] = []` 与 `set_ide_workspaces(paths, auto_select=True)`：规范化去重有效目录；当 `auto_select=True` 且当前 `active_workspace_dir` 为空、不存在或停留在插件自身目录（`swarm-company-hub`）而 `ide_workspaces` 存在非插件业务目录时，自动优先切换为首个业务工作区并同步更新 `recent_workspaces`。
+     - `server/pool/telemetry.py` 的 `get_dashboard_snapshot()` 新增顶层字段 `"ide_workspaces": list(self.ide_workspaces)`。
+     - `server/mcp_server.py` 的 `open_swarm_console` 与 `sync_project_workspace` 新增可选数组参数 `ide_workspaces: List[str]`（`sync_project_workspace` 允许仅传 `ide_workspaces` 或 `workspace_dir` 之一）。
+   - **层 3（顶部下拉框分组展示 + 自动实时同步）**：
+     - 保留 `ui/src/templates/shell.html` 既有全部 DOM ID（99 个）零删改；在顶栏下方、`#liveStatusBar` 上方新增常驻 `#workspaceBar`，固定 DOM ID：`#globalWorkspaceBadge`、`#globalWorkspaceInput`、`#recentWorkspaceSelect`、`#pickWorkspaceBtn`、`#bindWorkspaceBtn`、`#clearWorkspaceBtn`、`#jumpToLedgerBtn`；Tab 3 同步新增 `#tabPickWorkspaceBtn`；底部版本号 `v1.3.1`。
+     - `ui/src/js/transport.js`：`callServerTool(name, args, timeoutMs = 30000)` 支持可选 `timeoutMs`；`makeEmptyState` 补齐 `active_workspace_dir` / `recent_workspaces` / `ide_workspaces`；`appInfo.version` 为 `"1.3.1"`。
+     - `ui/src/js/ledger_monitor.js`：提供同作用域函数 `getActiveWorkspacePath()`、`bindWorkspacePath(ws, opts)`、`pickWorkspaceFolder()`、`clearWorkspaceBinding()`；`#recentWorkspaceSelect` 按 `<optgroup label="当前打开的工作区">`（来自 `snap.ide_workspaces`）与 `<optgroup label="最近管理过的项目">`（来自 `cfg.recent_workspaces` 去重）两组展示；`#scanAndInitStateBtn` 无路径时先触发 `pickWorkspaceFolder()`；`#resumeByStateBtn` 未选项目时不误指插件路径。
+     - `ui/src/js/main.js`：`renderDashboard` 在检测到 `active_workspace_dir` / `ide_workspaces` / `project_state` 状态变化时自动调用 `renderLedger(snap)`；`#letGeminiDispatchBtn` 准确联动当前所选项目或未选项目待命指令。
+
+## 3. 并行工蜂文件领地划分表（M4 高并发波次 — 全部完工）
 | 波次 | 工蜂代号 | 专属可写路径白名单 (`owned_paths`) | 任务摘要 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| Wave 1 | `be-models` | `server/pool/__init__.py`, `server/pool/models.py` | 拆出数据结构、脱敏与 URL 辅助工具 | 已完成 |
-| Wave 1 | `be-cli` | `server/pool/codex_cli.py` | 拆出 Codex 二进制探测、JWT、`CodexCliMixin` | 已完成 |
-| Wave 1 | `be-telemetry` | `server/pool/telemetry.py` | 拆出 JSONL Token 扫描、日志尾行与 `TelemetryMixin` | 已完成 |
-| Wave 1 | `fe-shell-build` | `ui/src/templates/shell.html`, `ui/build.py` | 拆出 HTML 模板骨架并编写零依赖拼装脚本 | 已完成 |
-| Wave 2 | `be-proxy` | `server/pool/proxy_net.py` | 拆出自适应直连/代理回退与 `ApiSlotMixin` | 已完成 |
-| Wave 2 | `be-oauth` | `server/pool/oauth_flow.py` | 拆出 Copy Link OAuth 监听与 `OAuthFlowMixin` | 已完成 |
-| Wave 2 | `be-runner` | `server/pool/task_runner.py` | 拆出选槽、动态分档、执行与 `TaskRunnerMixin` | 已完成 |
-| Wave 2 | `fe-styles` | `ui/src/styles/tokens.css`, `ui/src/styles/layout.css` | 拆出方案 1 全部 CSS 样式 | 已完成 |
-| Wave 2 | `fe-js-1..6` | `ui/src/js/{transport,live_bar,slots_view,strategy_view,ledger_monitor,main}.js` | 拆出全部 6 个前端 JS 功能模块 | 已完成 |
-| 收口 | `be-facade` + 安全加固 | `server/codex_pool.py`, `server/territory_lock.py` | 瘦身薄门面 100% 兼容 + 修复高并发锁竞争与 2 项 IQC 越界漏报漏洞 | 已完成 |
+| Wave 1 | `m4-be-state` | `server/state_manager.py`, `server/codex_pool.py` | 原生文件夹弹窗 `pick_workspace_directory`、`project_name` 与 `recent_workspaces` 设置持久化 | 已完成 |
+| Wave 1 | `m4-be-mcp` | `server/pool/task_runner.py`, `server/mcp_server.py` | 扩展 `manage_project_state_doc` 5 动作、新增 `sync_project_workspace`、增强 `open_swarm_console` 与 `1.3.1` 版本 | 已完成 |
+| Wave 1 | `m4-fe-main` | `ui/src/js/main.js` | `#letGeminiDispatchBtn` 联动当前所选项目并支持未选项目待命指令 | 已完成 |
+| Wave 2 | `m4w2-be-pool` | `server/codex_pool.py`, `server/pool/telemetry.py` | `ide_workspaces` 自动识别存储、避开插件目录优先切业务工作区及快照透出 | 已完成 |
+| Wave 2 | `m4w2-be-mcp` | `server/mcp_server.py` | MCP 协议双向 `roots/list` + `notifications/roots/list_changed` 自动拉取与工具 `ide_workspaces` 参数 | 已完成 |
+| Wave 2 | `m4w2-fe-shell` | `ui/src/templates/shell.html`, `ui/src/styles/layout.css` | 顶部常驻 `#workspaceBar` 与 Tab 3 选文件夹按钮及深空工业风样式、版本号 `v1.3.1` | 已完成 |
+| Wave 2 | `m4w2-fe-ledger` | `ui/src/js/transport.js`, `ui/src/js/ledger_monitor.js`, `ui/src/js/main.js` | `callServerTool` 超时、分组下拉（当前打开工作区 + 最近项目）、三处联动与轮询自动同步 | 已完成 |
+| 收口 | 总指挥直办 | `rules/AGENTS.md`, `skills/gpt-prompt-architect/SKILL.md`, `plugin.json`, `ui/console.html` | 完善规则与 SKILL 文档、版本号 `1.3.1`、吸收 IQC 精选建议加固边界、执行 `python ui/build.py` 与全量回归验收 | 已完成 |
 
 ## 4. 本阶段 IQC 逐条验收标准（已由 Gemini 原生只读 `iqc-auditor` 复核【通过】）
-- [x] 所有子模块均严格位于各自 `owned_paths`，零越界、未篡改 `docs/STATE.md`。
-- [x] `python -B -m py_compile` 覆盖 `server/codex_pool.py`、`server/pool/*.py` 及 `ui/build.py` 全部零报错。
-- [x] `python ui/build.py` 成功生成 `ui/console.html`（93,517 bytes），103 个 DOM ID / 33 个 JS 函数 / 26 个事件监听与原版 100% 一致，`node --check` 零报错。
-- [x] 端到端回归测试：`CodexSwarmPool` 全部核心方法（`get_dashboard_snapshot` 含 `live_status`、`_resolve_adaptive_proxy`、`start_task(mode="review")` 走 `antigravity_native_iqc`、`dispatch_parallel_swarm` 默认异步返回 `wait_command`）100% 通过且零明文 `api_key` 泄露；`TerritoryLockManager` 10 并发与删除账本/`git mv`/非 ASCII 路径/降级审计 4 项安全边界测试全通过。
+- [x] 全部工蜂均严格在各自 `owned_paths` 内施工，零越界、未篡改 `docs/STATE.md`。
+- [x] `python -B -m py_compile` 覆盖全部后端 Python 文件与 `ui/build.py` 零报错。
+- [x] `python ui/build.py` 成功生成 `ui/console.html` 且 `node --check` 零报错；109 个 DOM ID 全部唯一，86 处 `getElementById` 引用 100% 对齐无悬空。
+- [x] 后端回归测试全通过：`manage_project_state_doc` 5 动作（含 `remove_recent` 空入参保护）、`inspect_state_doc` 路径越界拦截、`recent_workspaces` 去重截断、`set_ide_workspaces` 避开插件目录优先切业务工作区、`pick_workspace_directory` 防重入锁与 Tk 空元组兜底、以及 MCP 双向 `roots/list`（含空列表清空）。
+- [x] 规则与技能检查：`rules/AGENTS.md`、`skills/gpt-prompt-architect/SKILL.md` 与 `plugin.json`（`1.3.1`）完整一致无冲突。
 
 ## 5. 当前里程碑交接摘要
-- **[M3 已验收交付]**：
-  - 将原 94KB 单体 `server/codex_pool.py` 无损拆分为 `server/pool/` 下 6 个职责清晰的独立子模块（`models` / `proxy_net` / `codex_cli` / `oauth_flow` / `telemetry` / `task_runner`），原文件瘦身为 ~250 行薄门面保持 100% 向后兼容。
-  - 将原 93KB 单体 `ui/console.html` 无损拆分为 `ui/src/` 下 2 CSS + 1 HTML 模板 + 6 JS 模块，并新增零依赖 `ui/build.py` 自动拼装并执行 `node --check` 校验。
-  - 在 10 路高并发实战与独立只读 IQC 终审中同步加固并发执行引擎与领地锁：
-    - `server/pool/task_runner.py`：非 `research` 工蜂自动读取 `$CODEX_HOME/config.toml` 并对已定义 MCP 注入 `-c mcp_servers.<name>.enabled=false`，避免拉起无关 MCP 僵尸孙进程；Windows 下 `Popen` 启用 `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`，并引入 `_wait_subprocess_with_hang_guard` 小步轮询（`-o` 交付报告落盘非空且日志连续 18s 无新增即 `_kill_process_tree` 清场返回，彻底消灭完工假死）；`dispatch_parallel_swarm` 整批只拍一次基线共享给全批工蜂。
-    - `server/territory_lock.py`：引入 `git --no-optional-locks -c core.quotePath=false` 消灭高并发 `.git/index.lock` 竞争与非 ASCII 路径漏报；只要 `.git` 存在严禁静默降级 `os.walk` 或回退空基线 `{}`；新增 `DELETED_SENTINEL` 与 `git mv` 双路径审计防止删除账本/移走领地外文件漏报；Git 故障降级时显式返回 `audit_degraded` 拦截静默放行。
+- **[M4 已验收交付 · v1.3.1]**：
+  - 彻底解决控制台无法选定目标项目目录、无法自动抓取对应 `docs/STATE.md` 及按钮写死旧路径问题。
+  - **三层自动识别 IDE 工作区**：MCP 协议双向 `roots/list` + `notifications/roots/list_changed` 自动拉取、`open_swarm_console` / `sync_project_workspace` 支持 `ide_workspaces` 兜底（自动避开插件自身目录优先切业务项目）、控制台顶部常驻 `#workspaceBar` 分组下拉展示「当前打开的工作区」与「最近管理过的项目」。
+  - **原生文件夹选择与三处联动**：新增跨平台独立子进程系统文件夹弹窗按钮（「选择文件夹」），选中即自动抓取目标项目 `docs/STATE.md` 并同步顶栏、Tab 2 直连与 Tab 3 账本预览；优化「让 Gemini 调度」「扫描代码库生成 / 完善 STATE.md」「仅凭账本续接任务」三按钮在有路径与无路径下的指令逻辑。
+  - **规则与 SKILL 完善**：更新 `rules/AGENTS.md` 与 `skills/gpt-prompt-architect/SKILL.md`，固化项目路径定位、双向同步账本与并行派工防误停规范，版本号统一升级至 `1.3.1`。
 
 <!-- ARCHIVE_START -->
 ## 6. 历史里程碑归档（不注入工蜂上下文）
+- **[M3 已验收交付]**：将原 94KB 单体 `server/codex_pool.py` 无损拆分为 `server/pool/` 下 6 个职责清晰子模块（`models`/`proxy_net`/`codex_cli`/`oauth_flow`/`telemetry`/`task_runner`）+ 薄门面；将原 93KB `ui/console.html` 拆分为 `ui/src/`（2 CSS + 1 HTML + 6 JS）与零依赖 `ui/build.py`；同步完成 `task_runner.py` 禁用无关 MCP 覆写 + 完工防假死守卫与 `territory_lock.py` 高并发 `--no-optional-locks` / `DELETED_SENTINEL` / `git mv` / `audit_degraded` 安全加固，独立只读 Gemini IQC 复核通过。
 - **[M2 已验收交付]**：新增零 Token 本地等待脚本 `server/wait_tasks.py`，`dispatch_swarm_tasks` 默认切换为 `wait=false` 异步秒回 `task_ids` 与 `wait_command`；修复 `server/territory_lock.py` 并发领地基线同步与 `codex exec resume` 参数顺序；在 `rules/AGENTS.md` 固化“默认按功能拆多模块支持 4~10 路高并发开发”与零空转等待铁律。
 - **[M1 已验收交付]**：两路 GPT 工蜂并行完成 `server/codex_pool.py`（自适应直连优先/代理自动回退 + `live_status` 实时遥测）与 `ui/console.html`（方案 1 Linear 深空工业风重构 + 全局实时状态栏与 1.5s/5s 防打断自动轮询）；经 Gemini 原生只读 `iqc-auditor` 审查并修复死代理回退缺陷，全量通过。
 - **[M0 基础安装与功能完善]**：完成插件 Windows Python 适配、SEP-1865 握手修复、假数据清除、OAuth Copy Link 不弹窗取链、官方/第三方 API 接入与 `/models` 拉取、动态思考强度、Gemini 原生终审路由、项目 `STATE.md` 扫描与硬护栏。

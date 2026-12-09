@@ -2,11 +2,12 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "swarm-company-hub",
   "displayName": "Swarm Company Console",
-  "version": "1.3.0",
-  "description": "多账号 CODEX_HOME 与 API 混合负载均衡蜂群控制台（支持一键切换混合 GPT 蜂群 / 纯原生蜂群），内置 Linear 深空工业风实时监控面板、Copy Link OAuth、自适应直连/代理回退、STATE.md 状态主账本、高并发文件领地互斥锁与独立只读 Gemini IQC 终审。",
+  "version": "1.3.1",
+  "description": "多账号 CODEX_HOME 与 API 混合负载均衡蜂群控制台（支持一键切换混合 GPT 蜂群 / 纯原生蜂群），内置 Linear 深空工业风实时监控面板、顶部自动识别 IDE 工作区与一键选择项目文件夹抓取 STATE.md 账本、Copy Link OAuth、自适应直连/代理回退、高并发文件领地互斥锁与独立只读 Gemini IQC 终审。",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "检查一下蜂群和账号状态",
+    "这是我的项目文件夹路径：<路径>，请同步控制台并读取其 docs/STATE.md 汇报当前进度",
     "扫描当前项目并初始化 docs/STATE.md 状态主账本",
     "把这个功能按模块拆分，派给多路工蜂并行开发并跑 IQC 终审"
   ],

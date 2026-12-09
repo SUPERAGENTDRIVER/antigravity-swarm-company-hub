@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import subprocess
 import threading
 import time
 from dataclasses import asdict, fields as dc_fields
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from pool.codex_cli import (
     CodexCliMixin,
@@ -46,6 +47,9 @@ from pool.proxy_net import (
 from pool.task_runner import TaskRunnerMixin
 from pool.telemetry import TelemetryMixin, _read_log_tail
 from territory_lock import TerritoryLockManager
+
+
+PLUGIN_ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 __all__ = [
@@ -100,6 +104,7 @@ class CodexSwarmPool(
         self._pending_logins: Dict[str, Dict[str, Any]] = {}
         self._jsonl_cache: Dict[str, Tuple[int, int, float, int, int]] = {}
         self._session_slot_map: Dict[str, str] = {}
+        self.ide_workspaces: List[str] = []
 
         # Global settings (including the first-class optional Codex switch!)
         self.settings: Dict[str, Any] = {
@@ -117,6 +122,7 @@ class CodexSwarmPool(
             "allow_nested_subagents": False,  # False = flat 2-tier swarm; True = allow workers to spawn nested sub-agents inside their territory
             "require_state_doc": True,  # Hard gate: require valid docs/STATE.md before dispatching work tasks
             "active_workspace_dir": "",  # Unified project path shared by STATE.md inspector & direct dispatch
+            "recent_workspaces": [],
             "state_doc_path": "docs/STATE.md",
             "inject_guardrails": True,
             "allow_api_key": False,
@@ -134,6 +140,53 @@ class CodexSwarmPool(
                     self._write_slot_api_config(_s)
                 except Exception:
                     pass
+
+    @staticmethod
+    def _is_plugin_self_dir(path_str: str) -> bool:
+        if not isinstance(path_str, str) or not path_str.strip():
+            return False
+        try:
+            resolved = Path(os.path.normcase(str(Path(path_str).expanduser().resolve())))
+            plugin_root = Path(os.path.normcase(str(PLUGIN_ROOT_DIR)))
+            if resolved == plugin_root:
+                return True
+            resolved.relative_to(plugin_root)
+            return True
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def set_ide_workspaces(self, paths: List[str], auto_select: bool = True) -> List[str]:
+        cleaned: List[str] = []
+        seen = set()
+        for p in paths:
+            if not isinstance(p, str) or not p.strip():
+                continue
+            try:
+                normalized = str(Path(p).expanduser().resolve())
+                if not Path(normalized).is_dir():
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+            key = os.path.normcase(normalized)
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(normalized)
+
+        with self._mutex:
+            self.ide_workspaces = cleaned
+            if auto_select and cleaned:
+                preferred = [p for p in cleaned if not self._is_plugin_self_dir(p)]
+                target = preferred[0] if preferred else cleaned[0]
+                cur_ws = str(self.settings.get("active_workspace_dir") or "").strip()
+                cur_invalid = (not cur_ws) or (not Path(cur_ws).expanduser().is_dir())
+                cur_is_plugin = bool(cur_ws) and self._is_plugin_self_dir(cur_ws) and bool(preferred)
+                if cur_invalid or cur_is_plugin:
+                    self.settings["active_workspace_dir"] = target
+                    record_recent = getattr(self, "_record_recent_workspace", None)
+                    if callable(record_recent):
+                        record_recent(target)
+                    self._save_state()
+            return list(self.ide_workspaces)
 
     def _load_state(self) -> None:
         if not self.state_file.exists():
@@ -256,6 +309,7 @@ class CodexSwarmPool(
             "allow_nested_subagents",
             "require_state_doc",
             "active_workspace_dir",
+            "recent_workspaces",
             "state_doc_path",
             "inject_guardrails",
             "allow_api_key",
@@ -264,6 +318,8 @@ class CodexSwarmPool(
         with self._mutex:
             for k, v in patch.items():
                 if k in allowed_keys:
+                    if k == "recent_workspaces" and isinstance(v, list):
+                        v = list(dict.fromkeys(item.strip() for item in v if isinstance(item, str) and item.strip()))[:10]
                     self.settings[k] = v
             self._save_state()
             return {"ok": True, "settings": dict(self.settings)}

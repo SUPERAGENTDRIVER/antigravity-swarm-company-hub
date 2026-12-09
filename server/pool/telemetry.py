@@ -223,6 +223,7 @@ class TelemetryMixin:
                 "codex_binary": codex_bin or "",
                 "codex_installed": bool(codex_bin),
                 "settings": dict(self.settings),
+                "ide_workspaces": list(getattr(self, "ide_workspaces", []) or []),
                 "project_state": inspect_state_doc(active_ws, active_state_rel),
                 "summary": {
                     "total_slots": len(slots_list),
