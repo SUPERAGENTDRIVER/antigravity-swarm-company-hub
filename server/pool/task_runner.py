@@ -20,8 +20,20 @@ except ImportError:  # pragma: no cover
 
 from .models import AccountSlot, SwarmTaskItem
 from .codex_cli import _kill_process_tree, discover_codex_binary
-from prompt_compiler import compile_review_prompt, compile_worker_prompt
-from state_manager import inspect_state_doc, pick_workspace_directory, scan_and_init_state_doc
+from config import make_error, validate_enum, validate_known_keys
+from prompt_compiler import (
+    check_state_bloat,
+    compile_review_prompt,
+    compile_worker_prompt,
+    extract_relevant_state_sections,
+)
+from state_manager import (
+    inspect_state_doc,
+    pick_workspace_directory,
+    scan_and_init_state_doc,
+    start_async_folder_pick,
+)
+from territory_lock import resolve_workspace_directory
 
 _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TOML_MCP_HEADER_RE = re.compile(r"^\s*\[mcp_servers\.([^\.\]]+)\]\s*$")
@@ -225,10 +237,22 @@ class TaskRunnerMixin:
         state_doc_path: str = "",
         overwrite: bool = False,
     ) -> Dict[str, Any]:
-        """Manage the active project directory, recent projects, and its state ledger."""
+        err = validate_enum(action, {"inspect", "scan_init", "pick_folder", "pick_folder_async", "dismiss_new_ws", "clear", "remove_recent"}, "action")
+        if err:
+            return err
+
         with self._mutex:
             rel = (state_doc_path or "").strip() or str(self.settings.get("state_doc_path") or "docs/STATE.md")
             raw_ws = (workspace_dir or "").strip() or str(self.settings.get("active_workspace_dir") or "")
+
+        if action == "dismiss_new_ws":
+            with self._mutex:
+                self.newly_opened_workspaces = []
+            return {"ok": True, "message": "已忽略新工作区提示"}
+
+        if action == "pick_folder_async":
+            initial_dir = (workspace_dir or "").strip() or str(self.settings.get("active_workspace_dir") or "")
+            return start_async_folder_pick(initial_dir=initial_dir)
 
         if action == "clear":
             with self._mutex:
@@ -264,12 +288,23 @@ class TaskRunnerMixin:
                 self.settings["active_workspace_dir"] = chosen
                 self._record_recent_workspace(chosen)
                 self.settings["state_doc_path"] = rel
+                chosen_key = str(Path(chosen).expanduser().resolve()).casefold()
+                self.newly_opened_workspaces = [
+                    entry for entry in self.newly_opened_workspaces
+                    if str(Path(entry).expanduser().resolve()).casefold() != chosen_key
+                ]
                 self._save_state()
             info = inspect_state_doc(chosen, rel)
             info["selected"] = True
             info["cancelled"] = False
             info["message"] = f"已选择项目目录并抓取账本：{info.get('status_label', '')}"
             return info
+
+        explicit_workspace = bool((workspace_dir or "").strip())
+        if explicit_workspace:
+            ws_path = Path(raw_ws).expanduser().resolve()
+            if not ws_path.is_dir():
+                return inspect_state_doc(raw_ws, rel)
 
         if raw_ws:
             ws_path = Path(raw_ws).expanduser().resolve()
@@ -279,6 +314,10 @@ class TaskRunnerMixin:
                     self.settings["active_workspace_dir"] = raw_ws
                     self._record_recent_workspace(raw_ws)
                     self.settings["state_doc_path"] = rel
+                    self.newly_opened_workspaces = [
+                        entry for entry in self.newly_opened_workspaces
+                        if str(Path(entry).expanduser().resolve()).casefold() != raw_ws.casefold()
+                    ]
                     self._save_state()
 
         if action == "scan_init":
@@ -314,9 +353,26 @@ class TaskRunnerMixin:
         wait: bool = False,
         shared_baseline: Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]] = None,
     ) -> Dict[str, Any]:
-        ws_dir = str(Path(workspace_dir or ".").expanduser().resolve())
+        err = validate_enum(mode, {"work", "review", "research", "resume", "check"}, "mode")
+        if err:
+            return err
+        err_c = validate_enum(complexity, {"low", "medium", "high"}, "complexity")
+        if err_c:
+            return err_c
+        if mode == "check" and isinstance(workspace_dir, str) and not workspace_dir.strip():
+            ws_dir = ""
+        else:
+            workspace = resolve_workspace_directory(workspace_dir)
+            if workspace is None:
+                return make_error("INVALID_ARGUMENT", f"workspace_dir 无效或目录不存在: '{workspace_dir}'")
+            ws_dir = str(workspace)
+        if mode == "resume" and not (resume_session_id or "").strip():
+            return make_error("INVALID_ARGUMENT", "resume 模式必须提供 resume_session_id")
+        if owned_paths is not None and (not isinstance(owned_paths, list) or not all(isinstance(p, str) for p in owned_paths)):
+            return make_error("INVALID_ARGUMENT", "owned_paths 必须为字符串数组")
         owned_list = list(owned_paths or [])
         task_id = f"task-{uuid.uuid4().hex[:8]}"
+        requires_lock = mode in ("work", "resume")
 
         # Hard gate: require valid STATE.md before dispatching code-writing work tasks
         if mode == "work":
@@ -332,7 +388,7 @@ class TaskRunnerMixin:
             and str(self.settings.get("review_slot_id") or "").strip() == "antigravity"
         )
         if (not codex_enabled) or review_via_gemini:
-            if mode in ("work", "resume"):
+            if requires_lock:
                 ok, msg, lock_rec = self.locks.acquire_lock(
                     task_id=task_id,
                     worker_name=f"native:{title}",
@@ -345,8 +401,8 @@ class TaskRunnerMixin:
                 if not ok:
                     return {"ok": False, "codex_enabled": codex_enabled, "error": msg}
 
-            compiled = (
-                compile_worker_prompt(
+            if requires_lock:
+                compiled = compile_worker_prompt(
                     raw_task=prompt,
                     owned_paths=owned_list,
                     workspace_dir=ws_dir,
@@ -355,9 +411,10 @@ class TaskRunnerMixin:
                     inject_guardrails=bool(self.settings.get("inject_guardrails", True)),
                     allow_nested_subagents=bool(self.settings.get("allow_nested_subagents", False)),
                 )
-                if mode in ("work", "resume")
-                else compile_review_prompt(ws_dir, prompt, state_doc_path, changed_files=changed_files)
-            )
+            elif mode == "check":
+                compiled = "只回复这一句: GPT 已接通"
+            else:
+                compiled = compile_review_prompt(ws_dir, prompt, state_doc_path, changed_files=changed_files)
             native_model_slug = "inherit"
             if review_via_gemini:
                 rm = str(self.settings.get("review_model") or "gemini-inherit")
@@ -367,6 +424,17 @@ class TaskRunnerMixin:
                     native_model_slug = "flash"
                 else:
                     native_model_slug = "inherit"
+            native_summary = "Codex 外部调用开关当前为【关闭】，已生成原生子代理派工单。"
+            recommended_subagent = "native-worker" if requires_lock else "iqc-auditor"
+            native_next_step = (
+                f"外部 Codex 蜂群已关闭（纯原生模式）。请直接委派内置子代理 "
+                f"`{recommended_subagent}` 执行上述 `compiled_subagent_prompt`。"
+            )
+            if requires_lock:
+                release_call = f"manage_territory_lock(action='verify_release', task_id='{task_id}')"
+                native_summary += f"已完成文件领地锁定。完工后请调用 `{release_call}` 审计越界情况。"
+                native_next_step += f"子代理返回后调用 `{release_call}` 完成领地越界核查与锁释放。"
+
             item = SwarmTaskItem(
                 task_id=task_id,
                 title=title,
@@ -386,7 +454,7 @@ class TaskRunnerMixin:
                 summary=(
                     f"全局终审模型已设为 Gemini 原生 ({native_model_slug})，已生成只读增量 IQC 巡检工单，请由总指挥直接委派内置只读 `iqc-auditor` 子代理执行审查。"
                     if review_via_gemini
-                    else "Codex 外部调用开关当前为【关闭】，已完成文件领地锁定并生成原生子代理派工单。完工后请调用 verify_and_release_lock 审计越界情况。"
+                    else native_summary
                 ),
             )
             with self._mutex:
@@ -399,17 +467,13 @@ class TaskRunnerMixin:
                 "execution_route": "antigravity_native_iqc" if review_via_gemini else "antigravity_native_subagent",
                 "task_id": task_id,
                 "owned_paths_locked": owned_list,
-                "recommended_subagent": "native-worker" if mode in ("work", "resume") else "iqc-auditor",
+                "recommended_subagent": recommended_subagent,
                 "recommended_model": native_model_slug,
                 "compiled_subagent_prompt": compiled,
                 "next_step_instruction": (
                     f"当前全局终审模型配置为 Gemini 原生（{native_model_slug}）。请直接委派内置只读子代理 `iqc-auditor`（Model='{native_model_slug}'）执行上述 `compiled_subagent_prompt` 输出【挡上线】与【建议】审查报告。"
                     if review_via_gemini
-                    else (
-                        f"外部 Codex 蜂群已关闭（纯原生模式）。请直接委派内置子代理 "
-                        f"`{'native-worker' if mode in ('work', 'resume') else 'iqc-auditor'}` 执行上述 `compiled_subagent_prompt`，"
-                        f"子代理返回后调用 `verify_and_release_lock(task_id='{task_id}')` 完成领地越界核查与锁释放。"
-                    )
+                    else native_next_step
                 ),
             }
 
@@ -441,8 +505,14 @@ class TaskRunnerMixin:
         if not slot:
             return {"ok": False, "error": route_reason}
 
+        if slot.auth_mode in ("openai_api", "custom_api") and hasattr(self, "maybe_refresh_slot_balance_async"):
+            try:
+                self.maybe_refresh_slot_balance_async(slot.slot_id, ttl_sec=60.0)
+            except Exception:
+                pass
+
         # Acquire file territory lock for write modes
-        if mode in ("work", "resume"):
+        if requires_lock:
             ok, msg, _ = self.locks.acquire_lock(
                 task_id=task_id,
                 worker_name=f"gpt:{slot.display_name}:{title}",
@@ -552,7 +622,7 @@ class TaskRunnerMixin:
                 final_prompt = raw_prompt.strip() + "\n\n请附上权威来源链接并用中文总结核心结论（严禁修改本地文件）。"
                 sandbox_mode = "read-only"
                 work_cwd = task_item.workspace_dir
-            else:
+            elif task_item.mode in ("work", "resume"):
                 final_prompt = compile_worker_prompt(
                     raw_task=raw_prompt,
                     owned_paths=task_item.owned_paths,
@@ -564,6 +634,8 @@ class TaskRunnerMixin:
                 )
                 sandbox_mode = "workspace-write"
                 work_cwd = task_item.workspace_dir
+            else:
+                raise ValueError(f"Unsupported task mode: {task_item.mode}")
 
             is_resume = task_item.mode == "resume" and bool(resume_session_id)
             cmd: List[str] = [codex_bin, "exec"]
@@ -708,6 +780,32 @@ class TaskRunnerMixin:
         wait: bool = False,
     ) -> Dict[str, Any]:
         """Dispatch multiple non-overlapping worker tasks concurrently (optional concurrency cap when > 0)."""
+        if not isinstance(tasks, list) or not tasks:
+            return make_error("INVALID_ARGUMENT", "tasks 必须为非空任务数组")
+        allowed_task_keys = {
+            "title", "prompt", "mode", "owned_paths", "acceptance_criteria",
+            "slot_id", "complexity", "resume_session_id",
+        }
+        for idx, spec in enumerate(tasks):
+            err = validate_known_keys(spec, allowed_task_keys, f"tasks[{idx}]")
+            if err:
+                return err
+            owned = spec.get("owned_paths")
+            if owned is not None and (not isinstance(owned, list) or not all(isinstance(p, str) for p in owned)):
+                return make_error("INVALID_ARGUMENT", f"tasks[{idx}].owned_paths 必须为字符串数组")
+
+        if (
+            isinstance(workspace_dir, str)
+            and not workspace_dir.strip()
+            and all(spec.get("mode") == "check" for spec in tasks)
+        ):
+            ws_dir = ""
+        else:
+            workspace = resolve_workspace_directory(workspace_dir)
+            if workspace is None:
+                return make_error("INVALID_ARGUMENT", f"workspace_dir 无效或目录不存在: '{workspace_dir}'")
+            ws_dir = str(workspace)
+
         raw_cap = int(self.settings.get("max_parallel_workers", 0) or 0)
         if raw_cap > 0 and len(tasks) > raw_cap:
             return {
@@ -721,7 +819,7 @@ class TaskRunnerMixin:
         # Pre-check STATE.md gate once before spawning any parallel workers
         has_write_tasks = any(str(spec.get("mode") or "work") in ("work", "resume") for spec in tasks)
         if any(str(spec.get("mode") or "work") == "work" for spec in tasks):
-            gate_err = self._check_state_doc_gate(workspace_dir, state_doc_path)
+            gate_err = self._check_state_doc_gate(ws_dir, state_doc_path)
             if gate_err:
                 return {"ok": False, "error": gate_err, "state_doc_missing": True}
 
@@ -730,7 +828,7 @@ class TaskRunnerMixin:
         batch_baseline = None
         if has_write_tasks:
             ok_snap, snap_err, batch_baseline = self.locks.capture_workspace_baseline(
-                workspace_dir=workspace_dir,
+                workspace_dir=ws_dir,
                 state_doc_path=state_doc_path,
             )
             if not ok_snap:
@@ -743,12 +841,13 @@ class TaskRunnerMixin:
             res = self.start_task(
                 title=str(spec.get("title") or f"工蜂任务-{idx}"),
                 prompt=str(spec.get("prompt") or ""),
-                workspace_dir=workspace_dir,
+                workspace_dir=ws_dir,
                 mode=str(spec.get("mode") or "work"),
                 owned_paths=list(spec.get("owned_paths") or []),
                 state_doc_path=state_doc_path,
                 acceptance_criteria=str(spec.get("acceptance_criteria") or ""),
                 preferred_slot_id=str(spec.get("slot_id") or "auto"),
+                resume_session_id=str(spec.get("resume_session_id") or ""),
                 complexity=str(spec.get("complexity") or "medium"),
                 wait=False,
                 shared_baseline=batch_baseline,
@@ -756,6 +855,27 @@ class TaskRunnerMixin:
             results.append(res)
             if res.get("ok") and res.get("async") and res.get("task_id"):
                 started_ids.append(str(res["task_id"]))
+
+        wait_script = (Path(__file__).resolve().parent.parent / "wait_tasks.py").resolve()
+        wait_cmd = (
+            f'python "{wait_script}" --state-file "{self.state_file}" --task-ids ' + " ".join(started_ids)
+            if started_ids
+            else ""
+        )
+        wait_any_cmd = (
+            f'python "{wait_script}" --state-file "{self.state_file}" --any --task-ids ' + " ".join(started_ids)
+            if started_ids
+            else ""
+        )
+        dispatch_metadata: Dict[str, Any] = {
+            "wait_command": wait_cmd,
+            "wait_any_command": wait_any_cmd,
+        }
+        if ws_dir:
+            _, active_chars = extract_relevant_state_sections(ws_dir, state_doc_path)
+            bloat_warn = check_state_bloat(active_chars)
+            if bloat_warn:
+                dispatch_metadata["ledger_bloat_warning"] = bloat_warn
 
         if wait and started_ids:
             # Cap synchronous wait well below Antigravity's 180s MCP tool-call timeout
@@ -788,6 +908,7 @@ class TaskRunnerMixin:
                     "codex_enabled": bool(self.settings.get("codex_enabled", True)),
                     "dispatched_count": len(tasks),
                     "tasks": final_tasks,
+                    **dispatch_metadata,
                     "next_step_instruction": (
                         f"为避免触发 MCP 3 分钟超时，本次同步等待已在 110 秒安全返回。"
                         f"仍有 {len(still_active)} 个工蜂在后台继续运行（{', '.join(still_active)}）。"
@@ -809,11 +930,16 @@ class TaskRunnerMixin:
                 "completed_tasks": final_tasks,
                 "initial_admissions": results,
                 "iqc_reminder": iqc_tip,
+                **dispatch_metadata,
             }
-
-        wait_script = (Path(__file__).resolve().parent.parent / "wait_tasks.py").resolve()
-        wait_cmd = (
-            f'python "{wait_script}" --state-file "{self.state_file}" --task-ids ' + " ".join(started_ids)
+        native_steps = "\n".join(
+            result["next_step_instruction"] for result in results if result.get("next_step_instruction")
+        )
+        wait_step = (
+            f"已异步并行派发 {len(started_ids)} 路工蜂。请优先用 `run_command` 后台执行 `wait_any_command`"
+            "（设长 NotificationTimeoutSeconds 并结束当前回合等待系统自动唤醒，零消耗主对话 Token），"
+            "有新工蜂完工即返回。每完成一路就核查其简报，按返回的 `next_wait_command` 继续等待剩余工蜂。"
+            "严禁在主对话循环轮询 `get_swarm_task_status`。"
             if started_ids
             else ""
         )
@@ -821,17 +947,11 @@ class TaskRunnerMixin:
             "ok": all(r.get("ok") for r in results),
             "still_running": bool(started_ids),
             "task_ids": started_ids,
-            "wait_command": wait_cmd,
+            **dispatch_metadata,
             "codex_enabled": bool(self.settings.get("codex_enabled", True)),
             "dispatched_count": len(tasks),
             "admissions": results,
-            "next_step_instruction": (
-                f"已异步并行派发 {len(started_ids)} 路工蜂。请立即用 `run_command` 后台执行 `wait_command`"
-                "（设长 NotificationTimeoutSeconds 并结束当前回合等待系统自动唤醒，零消耗主对话 Token），"
-                "严禁在主对话循环轮询 `get_swarm_task_status`。"
-                if started_ids
-                else ""
-            ),
+            "next_step_instruction": "\n".join(filter(None, (wait_step, native_steps))),
         }
 
     def get_tasks_status(self, task_ids: Optional[List[str]] = None, wait_seconds: int = 0) -> Dict[str, Any]:

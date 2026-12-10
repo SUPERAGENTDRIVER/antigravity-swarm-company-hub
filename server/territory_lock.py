@@ -29,6 +29,16 @@ PROTECTED_PM_ONLY_FILENAMES = {
 DELETED_SENTINEL = "__DELETED__"
 
 
+def resolve_workspace_directory(workspace_dir: object) -> Optional[Path]:
+    if not isinstance(workspace_dir, str) or not workspace_dir.strip():
+        return None
+    try:
+        workspace = Path(workspace_dir.strip()).expanduser().resolve()
+        return workspace if workspace.is_dir() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _norm_rel_path(path_str: str) -> str:
     cleaned = path_str.strip().replace("\\", "/")
     while cleaned.startswith("./"):
@@ -272,7 +282,12 @@ class TerritoryLockManager:
         state_doc_path: str = "docs/STATE.md",
         shared_baseline: Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]] = None,
     ) -> Tuple[bool, str, Optional[TerritoryLockRecord]]:
-        ws_resolved = str(Path(workspace_dir).expanduser().resolve())
+        workspace = resolve_workspace_directory(workspace_dir)
+        if workspace is None:
+            return False, f"目标工作区目录不存在或为空: '{workspace_dir}'", None
+        if not isinstance(owned_paths, list) or not all(isinstance(p, str) for p in owned_paths):
+            return False, "owned_paths 必须为字符串数组", None
+        ws_resolved = str(workspace)
         cleaned_paths = [_norm_rel_path(p) for p in owned_paths if p and p.strip()]
         if not cleaned_paths:
             return (
@@ -413,17 +428,22 @@ class TerritoryLockManager:
                     changed.add(rel)
 
             changed_sorted = sorted(changed)
+            reported_changed: List[str] = []
             violations: List[str] = []
             ledger_tampered = False
 
             for rel in changed_sorted:
                 if _is_protected_ledger(rel, record.state_doc_path):
+                    reported_changed.append(rel)
                     ledger_tampered = True
                     violations.append(rel)
-                elif not _is_within_owned(rel, record.owned_paths):
-                    # Ignore files currently owned by another active concurrent worker in this workspace
-                    if sibling_owned and _is_within_owned(rel, sibling_owned):
-                        continue
+                elif _is_within_owned(rel, record.owned_paths):
+                    reported_changed.append(rel)
+                elif sibling_owned and _is_within_owned(rel, sibling_owned):
+                    # Sibling-owned changes are outside this worker's audit result.
+                    continue
+                else:
+                    reported_changed.append(rel)
                     violations.append(rel)
 
             if not keep_lock:
@@ -445,7 +465,7 @@ class TerritoryLockManager:
                 "task_id": record.task_id,
                 "worker_name": record.worker_name,
                 "owned_paths": record.owned_paths,
-                "changed_files": changed_sorted,
+                "changed_files": reported_changed,
                 "boundary_violations": violations,
                 "ledger_tampered": ledger_tampered,
                 "audit_degraded": audit_degraded,

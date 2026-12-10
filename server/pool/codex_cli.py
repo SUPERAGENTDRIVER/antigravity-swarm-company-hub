@@ -15,7 +15,9 @@ import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from config import PLUGIN_VERSION
 
 from .models import _normalize_api_base_url, _extract_host, AccountSlot
 
@@ -128,6 +130,7 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
                 capture_output=True,
                 timeout=5,
                 check=False,
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
         else:
             proc.terminate()
@@ -142,9 +145,83 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
             pass
 
 
+class _CodexAppServer:
+    """A stdio app-server session with one reader for replies and notifications."""
+
+    def __init__(self, codex_bin: str, env: Dict[str, str]):
+        self.proc = subprocess.Popen(
+            [codex_bin, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self.responses: Dict[int, Any] = {}
+        self._condition = threading.Condition()
+        self._reader_done = False
+
+    def _read(self, on_notification: Optional[Callable[[Dict[str, Any]], bool]]) -> None:
+        try:
+            assert self.proc.stdout is not None
+            for line in self.proc.stdout:
+                try:
+                    msg = json.loads(line)
+                    if not isinstance(msg, dict):
+                        continue
+                    if msg.get("id") is not None:
+                        request_id = int(msg["id"])
+                        with self._condition:
+                            self.responses[request_id] = msg
+                            self._condition.notify_all()
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if on_notification and "method" in msg and on_notification(msg):
+                    break
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self._condition:
+                self._reader_done = True
+                self._condition.notify_all()
+
+    def send(self, message: Dict[str, Any]) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+
+    def wait_for(self, *ids: int, timeout: float) -> bool:
+        with self._condition:
+            self._condition.wait_for(
+                lambda: self._reader_done or all(i in self.responses for i in ids),
+                timeout=timeout,
+            )
+            return all(i in self.responses for i in ids)
+
+    def initialize(
+        self,
+        timeout: float,
+        on_notification: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        *,
+        require_reply: bool = True,
+    ) -> bool:
+        threading.Thread(target=self._read, args=(on_notification,), daemon=True).start()
+        self.send({
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientInfo": {"name": "swarm-company-hub", "version": PLUGIN_VERSION},
+                "capabilities": {},
+            },
+        })
+        if not self.wait_for(1, timeout=timeout) and require_reply:
+            return False
+        self.send({"method": "initialized", "params": {}})
+        return True
+
+
 class CodexCliMixin:
-
-
 
     def _query_app_server_quota(self, codex_bin: str, slot: AccountSlot) -> Dict[str, Any]:
         """Speak JSON-RPC over stdio to `codex app-server` to read live account & 7-day quota."""
@@ -152,62 +229,16 @@ class CodexCliMixin:
         env = self._slot_env(slot)
 
         try:
-            proc = subprocess.Popen(
-                [codex_bin, "app-server"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-            )
+            session = _CodexAppServer(codex_bin, env)
         except Exception as exc:
             return {"ok": False, "error": f"无法启动 codex app-server: {exc}"}
 
-        responses: Dict[int, Any] = {}
-
-        def _reader() -> None:
-            assert proc.stdout is not None
-            for raw_line in proc.stdout:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                    if isinstance(msg, dict) and "id" in msg:
-                        responses[int(msg["id"])] = msg
-                except Exception:
-                    continue
-
-        t = threading.Thread(target=_reader, daemon=True)
-        t.start()
-
-        def _send(obj: Dict[str, Any]) -> None:
-            if proc.stdin:
-                proc.stdin.write(json.dumps(obj) + "\n")
-                proc.stdin.flush()
-
+        proc = session.proc
         try:
-            _send(
-                {
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "clientInfo": {"name": "swarm-company-hub", "version": "1.2.0"},
-                        "capabilities": {},
-                    },
-                }
-            )
-            deadline = time.time() + 5.0
-            while 1 not in responses and time.time() < deadline:
-                time.sleep(0.05)
-
-            _send({"method": "initialized", "params": {}})
-            _send({"id": 2, "method": "account/read", "params": {}})
-            _send({"id": 3, "method": "account/rateLimits/read", "params": {}})
-
-            deadline2 = time.time() + 6.0
-            while (2 not in responses or 3 not in responses) and time.time() < deadline2:
-                time.sleep(0.05)
+            session.initialize(timeout=5.0, require_reply=False)
+            session.send({"id": 2, "method": "account/read", "params": {}})
+            session.send({"id": 3, "method": "account/rateLimits/read", "params": {}})
+            session.wait_for(2, 3, timeout=6.0)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
         finally:
@@ -224,8 +255,8 @@ class CodexCliMixin:
 
         return {
             "ok": True,
-            "account_msg": responses.get(2, {}),
-            "limits_msg": responses.get(3, {}),
+            "account_msg": session.responses.get(2, {}),
+            "limits_msg": session.responses.get(3, {}),
         }
 
 
@@ -272,11 +303,17 @@ class CodexCliMixin:
                 if slot.logged_in:
                     self._write_slot_api_config(slot)
                 self._save_state()
-                return {
+                result = {
                     "ok": not bool(probe_err),
                     "error": probe_err if probe_err else "",
                     "message": f"API 槽位 '{slot.display_name}' 已刷新（可用模型 {len(slot.available_models)} 个）" if not probe_err else "",
                 }
+            if slot.logged_in and hasattr(self, "refresh_slot_balance"):
+                try:
+                    self.refresh_slot_balance(slot_id, force=True)
+                except Exception:
+                    pass
+            return result
 
         auth_file = Path(slot.codex_home) / "auth.json"
         jwt_email, jwt_plan = _decode_jwt_email_and_plan(auth_file)
@@ -377,8 +414,3 @@ class CodexCliMixin:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(6, len(sids)))) as pool:
             list(pool.map(self.refresh_slot, sids))
         return self.get_dashboard_snapshot()
-
-
-    @staticmethod
-    def _kill_process_tree(proc: subprocess.Popen) -> None:
-        _kill_process_tree(proc)

@@ -28,6 +28,21 @@
   }
   .brand-mark .icon { width: 19px; height: 19px; }
 
+  .notice-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 7px 11px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 11.5px;
+  }
+  .notice-amber { background: #241B10; border-color: #4D3515; color: #FCD34D; }
+  .notice-blue { background: #131D2E; border-color: #264373; color: var(--blue-text); }
+  .notice-actions { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+
   .workspace-bar {
     margin-top: 10px;
     padding: 9px 12px;
@@ -163,6 +178,7 @@
     border-radius: 9px;
     background: var(--bg-panel);
   }
+  .slot-card.low-balance { border-color: #7F1D1D; box-shadow: inset 0 0 0 1px #7F1D1D44; }
   .card-head { justify-content: space-between; margin-bottom: 10px; }
   .card-title { font-size: 13px; font-weight: 650; gap: 6px; }
   .card-title .icon, .route-head .icon { color: var(--text-sec); }
@@ -225,6 +241,8 @@
     background: var(--border);
   }
   .progress-fill { height: 100%; border-radius: inherit; background: var(--blue); }
+  .progress-fill.low { background: var(--red); }
+  .progress-fill.muted { background: var(--border-hover); }
   .slot-bottom { justify-content: space-between; }
   .slot-btns { gap: 5px; }
   .slot-btns button { min-height: 26px; padding: 3px 8px; font-size: 11px; }

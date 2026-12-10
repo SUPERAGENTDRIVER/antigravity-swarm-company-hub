@@ -85,6 +85,14 @@ class AccountSlot:
     active_tasks: int = 0
     last_checked_at: float = 0.0
     last_error: str = ""
+    quota_protocol: str = ""
+    balance_status: str = "unknown"
+    balance_remaining: Optional[float] = None
+    balance_total: Optional[float] = None
+    balance_unit: str = ""
+    balance_low: bool = False
+    balance_updated_at: float = 0.0
+    balance_text: str = ""
 
 
 @dataclass

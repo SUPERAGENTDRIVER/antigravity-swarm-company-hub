@@ -126,6 +126,25 @@
     document.getElementById("reviewCustomWrap").style.display = ev.target.value === "__custom__" ? "block" : "none";
   });
 
+  document.getElementById("codexEnabledChk").addEventListener("change", async (ev) => {
+    const previous = !ev.target.checked;
+    ev.target.disabled = true;
+    try {
+      const next = ev.target.checked;
+      const snap = await callServerTool("app_update_settings", { settings: { codex_enabled: next } });
+      if (!snap?.summary || snap.operation?.ok === false) {
+        throw new Error(snap?.operation?.error || snap?.error || "未收到设置保存结果");
+      }
+      renderDashboard(snap, { syncControls: true });
+      showToast(next ? "已开启外部 Codex / API 蜂群引擎" : "已切换为纯 Antigravity 原生蜂群模式");
+    } catch (err) {
+      ev.target.checked = previous;
+      showToast("⚠️ 保存 Codex 引擎开关失败" + (err?.message ? "：" + err.message : ""));
+    } finally {
+      ev.target.disabled = false;
+    }
+  });
+
   function parseModelSelection(selectId, customInputId) {
     const val = document.getElementById(selectId).value;
     if (!val || val === "__auto__") return { isAuto: true, slotId: "", model: "" };
@@ -157,10 +176,8 @@
       review_slot_id: r.slotId,
       review_model: r.model || (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.review_model : ""),
       review_reasoning_effort: rEffort,
-      reasoning_effort: wEffort,
       service_tier: document.getElementById("serviceTierSelect").value,
       max_parallel_workers: maxPar,
-      codex_enabled: document.getElementById("codexEnabledChk").checked,
       require_state_doc: document.getElementById("requireStateDocChk").checked,
       allow_nested_subagents: document.getElementById("allowNestedChk").checked,
       inject_guardrails: document.getElementById("injectGuardrailsChk").checked
@@ -184,7 +201,6 @@
       let patch = {
         work_reasoning_effort: "auto",
         review_reasoning_effort: "auto",
-        reasoning_effort: "auto",
         max_parallel_workers: 0,
         allow_nested_subagents: false
       };
@@ -193,7 +209,6 @@
         patch = {
           work_reasoning_effort: "low",
           review_reasoning_effort: "medium",
-          reasoning_effort: "low",
           service_tier: "default",
           max_parallel_workers: 2,
           allow_nested_subagents: false
@@ -203,7 +218,6 @@
         patch = {
           work_reasoning_effort: "high",
           review_reasoning_effort: "high",
-          reasoning_effort: "high",
           service_tier: "fast",
           max_parallel_workers: 0,
           allow_nested_subagents: true

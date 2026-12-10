@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import ssl
@@ -11,6 +12,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from config import PLUGIN_VERSION
 
 from .models import (
     SLOT_ID_RE,
@@ -74,6 +77,68 @@ def _resolve_adaptive_proxy(base_url: str, fallback_proxies: Optional[List[str]]
     return ""
 
 
+def http_get_json_adaptive(
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    base_for_proxy: str = "",
+    timeout: float = 3.0,
+) -> Tuple[int, Any, str]:
+    """Fetch JSON with adaptive proxy routing and one reconnect attempt."""
+    proxy_base = base_for_proxy or url
+    request_headers = {
+        "Accept": "application/json",
+        "User-Agent": f"swarm-company-hub/{PLUGIN_VERSION}",
+    }
+    request_headers.update({name.title(): value for name, value in (headers or {}).items()})
+
+    def open_request(proxy_url: str) -> Tuple[int, str]:
+        proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(proxies), urllib.request.HTTPSHandler(context=ctx)
+        )
+        req = urllib.request.Request(url, headers=request_headers, method="GET")
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+
+    try:
+        ctx = ssl.create_default_context()
+        proxy_url = _resolve_adaptive_proxy(proxy_base)
+        try:
+            status, raw_body = open_request(proxy_url)
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, OSError):
+            parsed = urllib.parse.urlparse(proxy_base)
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            _PROXY_PROBE_CACHE.pop(origin, None)
+            fallback_candidates = [""] if proxy_url else _proxy_fallback_candidates()
+            for fallback_proxy in fallback_candidates:
+                if _probe_proxy_route(origin, fallback_proxy, ctx):
+                    _PROXY_PROBE_CACHE[origin] = (time.time(), fallback_proxy)
+                    status, raw_body = open_request(fallback_proxy)
+                    break
+            else:
+                raise
+    except urllib.error.HTTPError as he:
+        raw_body = ""
+        err_json = None
+        with he:
+            try:
+                raw_body = he.read().decode("utf-8", errors="replace")
+                err_json = json.loads(raw_body)
+            except (OSError, http.client.HTTPException, ValueError, RecursionError):
+                pass
+        preview = raw_body[:200]
+        return int(he.code), err_json, f"HTTP {he.code} ({url}): {preview or he.reason}"
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return 0, None, f"请求失败 ({url}): {exc}"
+
+    try:
+        return status, json.loads(raw_body), ""
+    except (ValueError, RecursionError):
+        return status, None, f"非 JSON 响应 ({url})"
+
+
 class ApiSlotMixin:
     def _slot_env(self, slot: AccountSlot) -> Dict[str, str]:
         env = dict(os.environ)
@@ -86,7 +151,7 @@ class ApiSlotMixin:
             if slot.api_base_url:
                 env["OPENAI_BASE_URL"] = _ensure_v1_path(_normalize_api_base_url(slot.api_base_url, slot.auth_mode))
             env.pop("CODEX_API_KEY", None)
-        elif not self.settings.get("allow_api_key", False):
+        else:
             env.pop("OPENAI_API_KEY", None)
             env.pop("CODEX_API_KEY", None)
             env.pop("SWARM_SLOT_API_KEY", None)
@@ -178,96 +243,39 @@ class ApiSlotMixin:
         models_found: List[str] = []
         used_url = candidates[0]
 
-        ctx = ssl.create_default_context()
-        proxy_url = _resolve_adaptive_proxy(norm_base)
-        proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler(proxies), urllib.request.HTTPSHandler(context=ctx)
-        )
         for url in candidates:
             used_url = url
-            req = urllib.request.Request(
+            status, data, last_err = http_get_json_adaptive(
                 url,
-                headers={
-                    "Authorization": f"Bearer {resolved_key}",
-                    "Accept": "application/json",
-                    "User-Agent": "swarm-company-hub/1.2.0",
-                },
-                method="GET",
+                headers={"Authorization": f"Bearer {resolved_key}"},
+                base_for_proxy=norm_base,
+                timeout=15.0,
             )
-            try:
-                try:
-                    with opener.open(req, timeout=15) as resp:
-                        raw_body = resp.read().decode("utf-8", errors="replace")
-                except urllib.error.HTTPError:
-                    raise
-                except (urllib.error.URLError, OSError):
-                    parsed = urllib.parse.urlparse(norm_base)
-                    origin = f"{parsed.scheme}://{parsed.netloc}"
-                    _PROXY_PROBE_CACHE.pop(origin, None)
-                    if proxy_url:
-                        # Cached proxy failed; try direct fallback once before raising
-                        if _probe_proxy_route(origin, "", ctx):
-                            proxy_url = ""
-                            _PROXY_PROBE_CACHE[origin] = (time.time(), "")
-                            opener = urllib.request.build_opener(
-                                urllib.request.ProxyHandler({}),
-                                urllib.request.HTTPSHandler(context=ctx),
-                            )
-                            with opener.open(req, timeout=15) as resp:
-                                raw_body = resp.read().decode("utf-8", errors="replace")
-                        else:
-                            raise
-                    else:
-                        # Direct failed; probe fallback proxies and only retry if one is actually reachable
-                        found_px = ""
-                        for px in _proxy_fallback_candidates():
-                            if _probe_proxy_route(origin, px, ctx):
-                                found_px = px
-                                _PROXY_PROBE_CACHE[origin] = (time.time(), px)
-                                break
-                        if not found_px:
-                            raise
-                        proxy_url = found_px
-                        opener = urllib.request.build_opener(
-                            urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}),
-                            urllib.request.HTTPSHandler(context=ctx),
-                        )
-                        with opener.open(req, timeout=15) as resp:
-                            raw_body = resp.read().decode("utf-8", errors="replace")
-                data = json.loads(raw_body)
-                items: List[Any] = []
-                if isinstance(data, dict):
-                    if isinstance(data.get("data"), list):
-                        items = data["data"]
-                    elif isinstance(data.get("models"), list):
-                        items = data["models"]
-                elif isinstance(data, list):
-                    items = data
-
-                parsed_ids: List[str] = []
-                for it in items:
-                    if isinstance(it, str) and it.strip():
-                        parsed_ids.append(it.strip())
-                    elif isinstance(it, dict):
-                        mid = it.get("id") or it.get("name") or it.get("model")
-                        if isinstance(mid, str) and mid.strip():
-                            parsed_ids.append(mid.strip())
-
-                models_found = sorted(set(parsed_ids))
-                last_err = ""
-                break
-            except urllib.error.HTTPError as he:
-                body_preview = ""
-                try:
-                    body_preview = he.read().decode("utf-8", errors="replace")[:200]
-                except Exception:
-                    pass
-                last_err = f"HTTP {he.code} ({url}): {body_preview or he.reason}"
-                if he.code in (401, 403):
+            if last_err:
+                if status in (401, 403):
                     break
-            except Exception as exc:
-                last_err = f"请求失败 ({url}): {exc}"
+                continue
+
+            items: List[Any] = []
+            if isinstance(data, dict):
+                if isinstance(data.get("data"), list):
+                    items = data["data"]
+                elif isinstance(data.get("models"), list):
+                    items = data["models"]
+            elif isinstance(data, list):
+                items = data
+
+            parsed_ids: List[str] = []
+            for it in items:
+                if isinstance(it, str) and it.strip():
+                    parsed_ids.append(it.strip())
+                elif isinstance(it, dict):
+                    mid = it.get("id") or it.get("name") or it.get("model")
+                    if isinstance(mid, str) and mid.strip():
+                        parsed_ids.append(mid.strip())
+
+            models_found = sorted(set(parsed_ids))
+            break
 
         if last_err:
             return {"ok": False, "error": last_err, "models": [], "endpoint": used_url}
@@ -339,6 +347,15 @@ class ApiSlotMixin:
 
             if existing:
                 slot = existing
+                if norm_base != existing.api_base_url or final_key != existing.api_key:
+                    slot.quota_protocol = ""
+                    slot.balance_status = "unknown"
+                    slot.balance_remaining = None
+                    slot.balance_total = None
+                    slot.balance_unit = ""
+                    slot.balance_low = False
+                    slot.balance_updated_at = 0.0
+                    slot.balance_text = ""
                 slot.display_name = dname
                 slot.auth_mode = mode
                 slot.api_base_url = norm_base

@@ -1,6 +1,7 @@
   const workspaceInputIds = ["globalWorkspaceInput", "stateWorkspaceInput", "directWorkspaceInput"];
   let lastRenderedWorkspacePath;
   let folderPicking = false;
+  let lastAutoInitedPath = "";
 
   function samePath(a, b) {
     if (!a || !b) return a === b;
@@ -61,6 +62,18 @@
       group("当前打开的工作区", openPaths) + group("最近管理过的项目", recentPaths);
   }
 
+  function renderNewWorkspaceBanner(snap, boundWs) {
+    const newly = Array.isArray(snap.newly_opened_workspaces)
+      ? snap.newly_opened_workspaces.filter(p => p && !samePath(p, boundWs)) : [];
+    const banner = document.getElementById("newWorkspaceBanner");
+    banner.hidden = !boundWs || !newly.length;
+    banner.dataset.targetWs = banner.hidden ? "" : newly[0];
+    if (!banner.hidden) {
+      const names = newly.map(p => p.split(/[\\/]/).filter(Boolean).pop() || p);
+      document.getElementById("newWorkspaceText").textContent = `IDE 新打开了 ${names.join("、")}，可在下拉框切换`;
+    }
+  }
+
   function renderLedger(snap, { forceInputSync = false } = {}) {
     const cfg = snap.settings || {};
     const ps = snap.project_state || {};
@@ -72,6 +85,8 @@
       lastRenderedWorkspacePath = boundWs;
     }
     renderWorkspaceChoices(snap, boundWs);
+    renderNewWorkspaceBanner(snap, boundWs);
+    if (!samePath(boundWs, lastAutoInitedPath) || ps.status === "ready") lastAutoInitedPath = "";
 
     const clearBtn = document.getElementById("clearWorkspaceBtn");
     if (clearBtn) clearBtn.disabled = !boundWs;
@@ -87,13 +102,13 @@
     } else if (ps.status === "template") {
       stBadge.className = "pill pill-amber";
       stBadge.textContent = "仅空白模板";
-      stMeta.textContent = "检测到未填充的空白模板，请点击下方『扫描代码库生成 / 完善 STATE.md』";
+      stMeta.textContent = "账本骨架等待补全项目目标、架构与进度";
       stPrev.textContent = ps.content || ps.preview || "";
     } else if (ps.status === "missing") {
       stBadge.className = "pill pill-amber";
       stBadge.textContent = "未建立账本";
-      stMeta.textContent = `目录内尚无 ${ps.state_doc_path || "docs/STATE.md"}，开工护栏将先拦截并引导建档`;
-      stPrev.textContent = "（尚无内容，点击『扫描代码库生成 / 完善 STATE.md』一键建档）";
+      stMeta.textContent = `目录内尚无 ${ps.state_doc_path || "docs/STATE.md"}`;
+      stPrev.textContent = "";
     } else if (ps.status === "invalid_workspace") {
       stBadge.className = "pill pill-red";
       stBadge.textContent = "目录不存在";
@@ -179,32 +194,72 @@
   }
 
   // ---------------- Workspace Binding & Project STATE.md Ledger Actions ----------------
-  async function bindWorkspacePath(ws, { quiet = false } = {}) {
-    if (!ws) {
-      if (!quiet) showToast("请先输入项目根目录路径");
-      return null;
-    }
-    let snap;
-    let error;
+  async function autoInitLedgerIfMissing(ws, ps) {
+    if (!ws || !["missing", "template"].includes(ps?.status) || samePath(ws, lastAutoInitedPath)) return;
+    lastAutoInitedPath = ws;
     try {
-      snap = await callServerTool("app_manage_state_doc", { action: "inspect", workspace_dir: ws });
-      if (snap?.operation?.ok) {
-        renderDashboard(snap, { syncLedger: true, silent: quiet });
-        if (!quiet) showToast("✓ 已绑定项目目录并同步账本状态：" + (snap.operation.status_label || ""));
-        return snap;
+      const initSnap = await callServerTool("app_manage_state_doc", { action: "scan_init", workspace_dir: ws });
+      renderDashboard(initSnap, { syncLedger: true });
+      if (initSnap?.operation?.ok === false) {
+        if (samePath(ws, lastAutoInitedPath)) lastAutoInitedPath = "";
+        return;
       }
-      error = snap?.operation?.error || "项目目录绑定失败，请检查目标项目路径";
+      await sendToGemini(
+        `请作为项目总指挥通读目标项目 \`${ws}\` 的核心源码与刚自动生成的 \`docs/STATE.md\` 骨架，补全项目的真实业务目标、核心架构、跨模块接口契约与当前进度并保存到 \`${ws}/docs/STATE.md\`（旧记录归入 <!-- ARCHIVE_START -->），完成后向我汇报账本摘要。`,
+        "✓ 检测到项目尚无有效账本，已自动生成骨架并通知 Gemini 通读代码补全"
+      );
     } catch (err) {
-      error = err.message;
+      if (samePath(ws, lastAutoInitedPath)) lastAutoInitedPath = "";
+      showToast("⚠️ 自动建档失败：" + err.message);
     }
-    if (!quiet) showToast("⚠️ " + error);
-    // The dispatch caller checks project_state for the outcome of this binding attempt.
-    return { ...snap, project_state: { ...snap?.operation, ok: false, error } };
   }
 
-  async function pickWorkspaceFolder() {
-    if (folderPicking) return "";
+  async function bindWorkspacePath(ws, { quiet = false, autoInit = true } = {}) {
+    ws = (ws || "").trim();
+    if (!ws) {
+      if (!quiet) showToast("请先输入项目根目录路径");
+      return { ok: false, error: "空路径" };
+    }
+    try {
+      const snap = await callServerTool("app_manage_state_doc", { action: "inspect", workspace_dir: ws });
+      const op = snap?.operation;
+      if (op?.status === "invalid_workspace" || op?.ok === false) {
+        for (const id of ["globalWorkspaceBadge", "stateStatusBadge"]) {
+          const badge = document.getElementById(id);
+          badge.className = "pill pill-red";
+          badge.textContent = "目录不存在";
+        }
+        document.getElementById("stateMetaStats").textContent = op.error || "项目目录不存在";
+        document.getElementById("statePreviewBox").textContent = "";
+        if (!quiet) showToast("⚠️ " + (op.error || "目录不存在"));
+        return { ok: false, invalid: true, snap };
+      }
+      if (!op?.ok) throw new Error("项目目录绑定失败，请检查目标项目路径");
+      renderDashboard(snap, { syncLedger: true, silent: quiet });
+      if (!quiet) showToast("✓ 已绑定项目目录并同步账本状态：" + (op.status_label || ""));
+      ws = op.workspace_dir || ws;
+      if (autoInit) await autoInitLedgerIfMissing(ws, snap.project_state);
+      return { ok: true, ws, snap };
+    } catch (err) {
+      if (!quiet) showToast("⚠️ " + err.message);
+      return { ok: false, error: err.message };
+    }
+  }
+
+  function consumeFolderPickFromSnapshot(snap) {
+    const fp = snap?.folder_pick;
+    if (fp && fp.picking === false && fp.done && pendingFolderPickWaiters.length) {
+      asyncFolderPicking = false;
+      for (const waiter of pendingFolderPickWaiters.splice(0)) {
+        waiter.resolve({ snap, result: fp.result || {} });
+      }
+    }
+  }
+
+  async function pickWorkspaceFolder({ autoInit = true } = {}) {
+    if (folderPicking) return null;
     folderPicking = true;
+    asyncFolderPicking = true;
     const buttons = ["pickWorkspaceBtn", "tabPickWorkspaceBtn"]
       .map(id => document.getElementById(id))
       .filter(Boolean)
@@ -213,25 +268,70 @@
       btn.disabled = true;
       btn.textContent = "选择中...";
     }
+    // A poll or the start response itself can carry the one-shot completion.
+    const completion = new Promise(resolve => pendingFolderPickWaiters.push({ resolve }));
+    let timeout;
     try {
-      const snap = await callServerTool("app_manage_state_doc", {
-        action: "pick_folder",
+      const startSnap = await callServerTool("app_manage_state_doc", {
+        action: "pick_folder_async",
         workspace_dir: getActiveWorkspacePath()
-      }, 180000);
-      const op = snap?.operation;
-      const selected = op?.ok && op.selected;
-      renderDashboard(snap, { syncLedger: Boolean(selected) });
-      return selected ? (snap.settings?.active_workspace_dir || op.workspace_dir) : "";
+      });
+      if (!startSnap?.operation || startSnap.operation.ok === false) {
+        showToast("⚠️ " + (startSnap?.operation?.error || "无法启动文件夹选择"));
+        return { cancelled: false, ws: "" };
+      }
+      consumeFolderPickFromSnapshot(startSnap);
+      scheduleDashboardPoll();
+      timeout = setTimeout(() => {
+        for (const waiter of pendingFolderPickWaiters.splice(0)) {
+          waiter.resolve({ result: { error: "选择文件夹超时" } });
+        }
+      }, 185000);
+      const { snap, result } = await completion;
+      if (result.cancelled) {
+        showToast("已取消");
+        return { cancelled: true, ws: "" };
+      }
+      if (result.selected && result.workspace_dir && result.ok !== false) {
+        renderDashboard(snap, { syncLedger: true });
+        if (autoInit) await autoInitLedgerIfMissing(result.workspace_dir, snap.project_state);
+        return { cancelled: false, ws: result.workspace_dir, snap };
+      }
+      showToast("⚠️ " + (result.error || "选择文件夹失败"));
+      return { cancelled: false, ws: "" };
     } catch (err) {
       showToast("⚠️ 选择文件夹失败：" + err.message);
-      return "";
+      return { cancelled: false, ws: "" };
     } finally {
+      clearTimeout(timeout);
+      pendingFolderPickWaiters.length = 0;
+      asyncFolderPicking = false;
       folderPicking = false;
+      scheduleDashboardPoll();
       for (const { btn, content } of buttons) {
         btn.disabled = false;
         btn.innerHTML = content;
       }
     }
+  }
+
+  async function ensureWorkspaceForAction() {
+    const inputWs = getActiveWorkspacePath();
+    const boundWs = latestSnapshot?.settings?.active_workspace_dir || "";
+    if (!inputWs && !boundWs) {
+      const picked = await pickWorkspaceFolder({ autoInit: false });
+      if (!picked || picked.cancelled || !picked.ws) return null;
+      return { ws: picked.ws, cfg: (picked.snap || latestSnapshot)?.settings || {} };
+    }
+    if (inputWs && !samePath(inputWs, boundWs)) {
+      const res = await bindWorkspacePath(inputWs, { quiet: true, autoInit: false });
+      if (!res?.ok) {
+        showToast("⚠️ " + (res?.snap?.operation?.error || res?.error || "项目目录绑定失败"));
+        return null;
+      }
+      return { ws: res.ws, cfg: (res.snap || latestSnapshot)?.settings || {} };
+    }
+    return { ws: boundWs || inputWs, cfg: latestSnapshot?.settings || {} };
   }
 
   async function clearWorkspaceBinding() {
@@ -244,12 +344,25 @@
   }
 
   for (const id of ["pickWorkspaceBtn", "tabPickWorkspaceBtn"]) {
-    document.getElementById(id)?.addEventListener("click", pickWorkspaceFolder);
+    document.getElementById(id)?.addEventListener("click", () => pickWorkspaceFolder());
   }
   for (const id of ["bindWorkspaceBtn", "inspectStateBtn"]) {
     document.getElementById(id)?.addEventListener("click", () => bindWorkspacePath(getActiveWorkspacePath()));
   }
   document.getElementById("clearWorkspaceBtn")?.addEventListener("click", clearWorkspaceBinding);
+  document.getElementById("switchNewWorkspaceBtn").addEventListener("click", () => {
+    const banner = document.getElementById("newWorkspaceBanner");
+    if (banner.dataset.targetWs) return bindWorkspacePath(banner.dataset.targetWs);
+  });
+  document.getElementById("dismissNewWorkspaceBtn").addEventListener("click", async () => {
+    try {
+      const snap = await callServerTool("app_manage_state_doc", { action: "dismiss_new_ws" });
+      renderDashboard(snap, { silent: true });
+      if (snap?.operation?.ok === false) showToast("⚠️ " + (snap.operation.error || "关闭提示失败"));
+    } catch (err) {
+      showToast("⚠️ " + err.message);
+    }
+  });
   document.getElementById("jumpToLedgerBtn")?.addEventListener("click", () => {
     switchMainTab("tab-monitor");
     const box = document.getElementById("statePreviewBox");
@@ -288,15 +401,16 @@
     const btn = document.getElementById("scanAndInitStateBtn");
     btn.disabled = true;
     try {
-      const ws = getActiveWorkspacePath() || await pickWorkspaceFolder();
-      if (!ws) return;
+      const ready = await ensureWorkspaceForAction();
+      if (!ready) return;
+      const ws = ready.ws;
       btn.textContent = "扫描中...";
       const snap = await callServerTool("app_manage_state_doc", { action: "scan_init", workspace_dir: ws });
       renderDashboard(snap, { syncLedger: Boolean(snap?.operation?.ok) });
       if (snap && snap.operation && snap.operation.ok) {
         const promptText =
-          `请作为项目总指挥，先完整通读项目目录 \`${ws}\` 的核心源码与刚生成的 \`docs/STATE.md\` 骨架，` +
-          `把项目的真实业务目标、核心架构、已锁死的跨模块接口契约（路由/数据结构/错误码）以及当前进度补全并保存到 \`docs/STATE.md\`（旧记录统一放进 <!-- ARCHIVE_START --> 归档区）。` +
+          `请作为项目总指挥，先读取 \`${ws}/docs/STATE.md\` 的账本骨架，再完整通读项目目录 \`${ws}\` 的核心源码，` +
+          `把项目的真实业务目标、核心架构、已锁死的跨模块接口契约（路由/数据结构/错误码）以及当前进度补全并保存回该账本（旧记录统一放进 <!-- ARCHIVE_START --> 归档区）。` +
           `完成建档后先向我汇报文档摘要，等待我确认后再开工。`;
         await sendToGemini(promptText, "✓ 已扫描生成账本骨架，并通知左侧 Gemini 通读代码补全契约");
       }
@@ -309,10 +423,9 @@
   });
 
   document.getElementById("resumeByStateBtn").addEventListener("click", async () => {
-    const ws = getActiveWorkspacePath();
-    const readInstruction = ws
-      ? `请直接读取项目 \`${ws}\` 中的 \`docs/STATE.md\` 活跃区。`
-      : "请先等待我提供目标项目的文件夹路径。收到后调用 `sync_project_workspace` 同步控制台，并读取该项目的 `docs/STATE.md` 活跃区。";
+    const ready = await ensureWorkspaceForAction();
+    if (!ready) return;
+    const readInstruction = `请先读取目标项目 \`${ready.ws}\` 的账本 \`${ready.ws}/docs/STATE.md\` 活跃区。`;
     const promptText =
       `【仅凭账本无缝续接】${readInstruction}` +
       `请仅凭账本活跃区，用 3 句话确认当前项目进度与锁死契约，然后告诉我下一步计划，等我拍板或直接按三档路由推进下一个里程碑。`;

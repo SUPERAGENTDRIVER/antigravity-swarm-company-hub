@@ -27,6 +27,14 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from codex_pool import CodexSwarmPool  # noqa: E402
+from config import (  # noqa: E402
+    PLUGIN_VERSION,
+    make_error,
+    resolve_data_dir,
+    validate_enum,
+    validate_known_keys,
+)
+from territory_lock import resolve_workspace_directory  # noqa: E402
 
 
 APP_RESOURCE_URI = "ui://gpt-swarm/console.html"
@@ -48,13 +56,6 @@ APP_ONLY_META = {
         "visibility": ["app"],
     }
 }
-
-
-def resolve_data_dir() -> Path:
-    raw = os.environ.get("SWARM_DATA_DIR", "").strip()
-    if raw and "${" not in raw:
-        return Path(raw).expanduser().resolve()
-    return (Path.home() / ".gemini" / "swarm-company-data").resolve()
 
 
 def _file_uri_to_local_path(uri: str) -> str:
@@ -89,579 +90,349 @@ class SwarmMcpDispatcher:
         return "<!DOCTYPE html><html><body>Missing ui/console.html</body></html>"
 
     def list_tools(self, client_supports_ui: bool = True) -> List[Dict[str, Any]]:
-        model_tools: List[Dict[str, Any]] = [
-            {
-                "name": "open_swarm_console",
-                "description": "打开『GPT 蜂群与多账号控制台』可视化面板，并读取当前多账号配额池、可选 Codex 引擎开关状态、活跃任务与文件领地锁汇总。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "refresh_quotas": {
-                            "type": "boolean",
-                            "description": "是否立即向本机各 CODEX_HOME 槽位轮询刷新最新 7 天周配额。",
-                        },
-                        "workspace_dir": {
-                            "type": "string",
-                            "description": "可选：直接绑定目标项目根目录绝对路径并自动抓取其 docs/STATE.md 状态账本",
-                        },
-                        "ide_workspaces": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "IDE 当前打开的工作区目录路径列表。",
-                        },
-                    },
-                },
-                "_meta": PANE_META,
-            },
-            {
-                "name": "sync_project_workspace",
-                "description": "将蜂群控制台绑定到指定项目根目录绝对路径，并自动抓取/检查其 docs/STATE.md 项目状态账本（action=scan_init 时可扫描代码库初始化骨架）。当用户在聊天中提供目标项目文件夹位置时，总指挥应优先调用本工具双向同步控制台与账本。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "workspace_dir": {"type": "string"},
-                        "ide_workspaces": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "IDE 当前打开的工作区目录路径列表。省略 workspace_dir 时使用同步后的当前绑定目录。",
-                        },
-                        "action": {"type": "string", "enum": ["inspect", "scan_init"], "default": "inspect"},
-                        "state_doc_path": {"type": "string", "default": "docs/STATE.md"},
-                        "overwrite": {"type": "boolean", "default": False},
-                    },
-                },
-            },
-            {
-                "name": "set_codex_swarm_mode",
-                "description": "切换是否启用外部 GPT/Codex 蜂群（可选功能开关），或调整全局推理速度档位（fast/ultrafast/default）。关闭后所有派单将自动走纯 Antigravity 原生子代理 + 文件领地锁模式。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "codex_enabled": {
-                            "type": "boolean",
-                            "description": "true = 启用本机多账号 Codex 混合蜂群；false = 关闭外部 GPT 调用，使用纯 Antigravity 原生蜂群。",
-                        },
-                        "service_tier": {
-                            "type": "string",
-                            "enum": ["fast", "ultrafast", "default"],
-                            "description": "可选：更新全局默认速度档位（fast 对应 priority 优先通道）。",
-                        },
-                    },
-                    "required": ["codex_enabled"],
-                },
-            },
-            {
-                "name": "dispatch_swarm_tasks",
-                "description": "总指挥核心派单工具：校验并锁定每个工蜂的专属文件领地（owned_paths，严禁重叠或触碰 STATE.md），自动读取只读 STATE.md 契约并并行派发施工任务。若开启了 Codex 开关则自动按剩余周配额负载均衡到多账号池；若关闭了开关则返回纯原生子代理执行包。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "workspace_dir": {
-                            "type": "string",
-                            "description": "项目根目录绝对路径。",
-                        },
-                        "state_doc_path": {
-                            "type": "string",
-                            "description": "项目唯一状态主文档相对路径（默认 docs/STATE.md，对工蜂严格只读）。",
-                        },
-                        "wait": {
-                            "type": "boolean",
-                            "description": "默认 false（推荐：异步秒回 task_ids 与零 Token 本地等待命令 wait_command，由总指挥后台运行等待唤醒，避免烧主对话 Token 或超时）。",
-                        },
-                        "tasks": {
-                            "type": "array",
-                            "description": "互不重叠的并行施工任务列表。",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "title": {"type": "string", "description": "工蜂任务简称"},
-                                    "prompt": {"type": "string", "description": "经转译后的明确任务要求与接口边界"},
-                                    "owned_paths": {
-                                        "type": "array",
-                                        "items": {"type": "string"},
-                                        "description": "该工蜂唯一允许写入的文件或子目录相对路径列表（必填，严禁工蜂间重叠）",
-                                    },
-                                    "acceptance_criteria": {"type": "string", "description": "可验证的完成标准"},
-                                    "slot_id": {"type": "string", "description": "可选：指定账号槽位 ID，默认 auto"},
-                                    "complexity": {
-                                        "type": "string",
-                                        "enum": ["low", "medium", "high"],
-                                        "description": "可选：任务复杂度（auto 省额模式下，常规填 medium，核心复杂逻辑填 high）",
-                                    },
-                                },
-                                "required": ["title", "prompt", "owned_paths"],
-                            },
-                        },
-                    },
-                    "required": ["workspace_dir", "tasks"],
-                },
-            },
-            {
-                "name": "codex_run_single_task",
-                "description": "向 GPT/Codex 派发单个施工（work）、按会话追加返工（resume）、联网查资料（research）或连通性自检（check）任务。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string"},
-                        "mode": {
-                            "type": "string",
-                            "enum": ["work", "resume", "research", "check"],
-                            "description": "任务模式。",
-                        },
-                        "workspace_dir": {"type": "string", "description": "工作区目录绝对路径"},
-                        "prompt": {"type": "string", "description": "任务指令"},
-                        "owned_paths": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "work/resume 模式下必填的专属可写文件或目录列表",
-                        },
-                        "resume_session_id": {"type": "string", "description": "resume 模式下的原会话 ID"},
-                        "complexity": {
-                            "type": "string",
-                            "enum": ["low", "medium", "high"],
-                            "description": "可选：任务复杂度（auto 省额模式下自动匹配思考强度）",
-                        },
-                        "state_doc_path": {"type": "string", "description": "默认 docs/STATE.md"},
-                        "wait": {"type": "boolean", "description": "默认 true"},
-                    },
-                    "required": ["title", "mode", "workspace_dir", "prompt"],
-                },
-            },
-            {
-                "name": "codex_review_changes",
-                "description": "调用只读模式的推理模型（如 Sol）对当前 Git 工作区改动进行两级终审（区分【挡上线】与【建议】），严禁修改代码。若关闭了 Codex 开关，请直接委派内置 iqc-auditor 子代理。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "workspace_dir": {"type": "string", "description": "Git 仓库工作区绝对路径"},
-                        "extra_requirements": {"type": "string", "description": "补充验收重点"},
-                        "changed_files": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "可选：本次改动文件清单，传入后执行增量终审以节省 Token",
-                        },
-                        "state_doc_path": {"type": "string", "description": "默认 docs/STATE.md"},
-                    },
-                    "required": ["workspace_dir"],
-                },
-            },
-            {
-                "name": "acquire_territory_lock",
-                "description": "为纯 Antigravity 原生子代理手动申请专属文件领地锁（防止多个原生子代理互踩文件或误改 STATE.md）。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "task_id": {"type": "string", "description": "自定义任务标识，如 native-auth"},
-                        "worker_name": {"type": "string", "description": "子代理名称"},
-                        "workspace_dir": {"type": "string"},
-                        "owned_paths": {"type": "array", "items": {"type": "string"}},
-                        "state_doc_path": {"type": "string"},
-                    },
-                    "required": ["task_id", "worker_name", "workspace_dir", "owned_paths"],
-                },
-            },
-            {
-                "name": "verify_and_release_lock",
-                "description": "子代理完工后审计实际改动文件是否越出领地或篡改 STATE.md，并释放文件领地锁。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "task_id": {"type": "string", "description": "申请锁时使用的 task_id"},
-                    },
-                    "required": ["task_id"],
-                },
-            },
-            {
-                "name": "get_swarm_task_status",
-                "description": "查询后台并行运行中的蜂群任务状态与最终结果（可设置 wait_seconds 最多 100 秒安全等待，避免触发 MCP 3 分钟超时）。",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "task_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "可选：要查询的任务 ID 列表，留空返回最近任务",
-                        },
-                        "wait_seconds": {
-                            "type": "integer",
-                            "description": "可选：安全等待秒数（0-100，默认 0 立即返回）",
-                        },
-                    },
-                },
-            },
+        def tool(name: str, description: str, properties: Dict[str, Any], required: Optional[List[str]] = None, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            result: Dict[str, Any] = {
+                "name": name,
+                "description": description,
+                "inputSchema": {"type": "object", "properties": properties},
+            }
+            if required:
+                result["inputSchema"]["required"] = required
+            if meta:
+                result["_meta"] = meta
+            return result
+
+        string = {"type": "string"}
+        boolean = {"type": "boolean"}
+        strings = {"type": "array", "items": string}
+        model_tools = [
+            tool("open_swarm_console", "打开蜂群面板，更新设置、工作区或项目账本并查看状态。", {
+                "refresh_quotas": boolean, "workspace_dir": string,
+                "state_action": {"type": "string", "enum": ["inspect", "scan_init"]},
+                "state_doc_path": string, "overwrite_state": boolean, "ide_workspaces": strings,
+                "codex_enabled": boolean,
+                "service_tier": {"type": "string", "enum": ["fast", "ultrafast", "default"]},
+            }, meta=PANE_META),
+            tool("dispatch_swarm_tasks", "派发单个或并行任务。work/resume 需提供 owned_paths。", {
+                "workspace_dir": string, "state_doc_path": string, "wait": boolean,
+                "tasks": {"type": "array", "items": {"type": "object", "properties": {
+                    "title": string, "prompt": string,
+                    "mode": {"type": "string", "enum": ["work", "resume", "research", "check"]},
+                    "owned_paths": strings, "acceptance_criteria": string, "slot_id": string,
+                    "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
+                    "resume_session_id": string,
+                }, "required": ["title", "prompt"]}},
+            }, ["workspace_dir", "tasks"]),
+            tool("codex_review_changes", "以只读方式审查工作区改动。", {
+                "workspace_dir": string, "extra_requirements": string, "changed_files": strings,
+                "state_doc_path": string,
+            }, ["workspace_dir"]),
+            tool("manage_territory_lock", "申请或审计并释放文件领地锁。", {
+                "action": {"type": "string", "enum": ["acquire", "verify_release"]},
+                "task_id": string, "worker_name": string, "workspace_dir": string,
+                "owned_paths": strings, "state_doc_path": string,
+            }, ["action", "task_id"]),
+            tool("get_swarm_task_status", "查询任务状态，可等待最多 100 秒。", {
+                "task_ids": strings, "wait_seconds": {"type": "integer"},
+            }),
         ]
 
-        app_tools: List[Dict[str, Any]] = [
-            {
-                "name": "app_get_dashboard",
-                "description": "UI internal: get live dashboard state.",
-                "inputSchema": {"type": "object", "properties": {}},
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_refresh_all",
-                "description": "UI internal: refresh all CODEX_HOME quotas.",
-                "inputSchema": {"type": "object", "properties": {}},
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_update_settings",
-                "description": "UI internal: update global swarm settings.",
-                "inputSchema": {"type": "object", "properties": {"settings": {"type": "object"}}},
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_manage_slot",
-                "description": "UI internal: add, remove, login, logout, fetch_models, update_model, or set default slot.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string"},
-                        "slot_id": {"type": "string"},
-                        "display_name": {"type": "string"},
-                        "model": {"type": "string"},
-                    },
-                    "required": ["action"],
-                },
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_fetch_api_models",
-                "description": "UI internal: fetch available models from official OpenAI API or third-party OpenAI-compatible API.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "auth_mode": {"type": "string"},
-                        "base_url": {"type": "string"},
-                        "api_key": {"type": "string"},
-                        "slot_id": {"type": "string"},
-                    },
-                },
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_save_api_slot",
-                "description": "UI internal: create or update an official API or third-party API slot.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "slot_id": {"type": "string"},
-                        "display_name": {"type": "string"},
-                        "auth_mode": {"type": "string"},
-                        "api_base_url": {"type": "string"},
-                        "api_key": {"type": "string"},
-                        "api_model": {"type": "string"},
-                        "available_models": {"type": "array", "items": {"type": "string"}},
-                    },
-                    "required": ["slot_id"],
-                },
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_run_direct_task",
-                "description": "UI internal: trigger direct check or task from console tab 2.",
-                "inputSchema": {"type": "object", "properties": {"payload": {"type": "object"}}},
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_manage_task_or_lock",
-                "description": "UI internal: cancel running task or release territory lock.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {"action": {"type": "string"}, "target_id": {"type": "string"}},
-                    "required": ["action"],
-                },
-                "_meta": APP_ONLY_META,
-            },
-            {
-                "name": "app_manage_state_doc",
-                "description": "UI internal: manage project directories and docs/STATE.md via inspect/scan_init/pick_folder/clear/remove_recent.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string"},
-                        "workspace_dir": {"type": "string"},
-                        "state_doc_path": {"type": "string"},
-                        "overwrite": {"type": "boolean"},
-                    },
-                    "required": ["action"],
-                },
-                "_meta": APP_ONLY_META,
-            },
+        app_tools = [
+            tool("app_get_dashboard", "UI 内部：读取面板状态。", {"known_state_mtime_ns": {"type": "integer"}}, meta=APP_ONLY_META),
+            tool("app_refresh_all", "UI 内部：刷新账号配额。", {}, meta=APP_ONLY_META),
+            tool("app_update_settings", "UI 内部：更新全局设置。", {"settings": {"type": "object", "minProperties": 1}}, ["settings"], APP_ONLY_META),
+            tool("app_manage_slot", "UI 内部：管理账号槽位。", {
+                "action": {"type": "string", "enum": ["add", "remove", "set_default", "login", "login_link", "cancel_login", "logout", "refresh", "fetch_models", "update_model"]},
+                "slot_id": string, "display_name": string, "model": string,
+            }, ["action"], APP_ONLY_META),
+            tool("app_fetch_api_models", "UI 内部：获取 API 模型。", {
+                "auth_mode": {"type": "string", "enum": ["openai_api", "custom_api"]}, "base_url": string, "api_key": string, "slot_id": string,
+            }, meta=APP_ONLY_META),
+            tool("app_save_api_slot", "UI 内部：保存 API 槽位。", {
+                "slot_id": string, "display_name": string, "auth_mode": {"type": "string", "enum": ["openai_api", "custom_api"]}, "api_base_url": string,
+                "api_key": string, "api_model": string, "available_models": strings,
+            }, ["slot_id"], APP_ONLY_META),
+            tool("app_run_direct_task", "UI 内部：提交面板任务。", {"payload": {"type": "object", "minProperties": 1, "properties": {
+                "title": string, "slot_id": {"type": "string"}, "mode": {"type": "string", "enum": ["work", "review", "research", "resume", "check"]}, "workspace_dir": string,
+                "owned_paths": string, "prompt": string, "wait": boolean,
+            }}}, ["payload"], APP_ONLY_META),
+            tool("app_manage_task_or_lock", "UI 内部：取消任务或管理领地锁。", {
+                "action": {"type": "string", "enum": ["cancel_task", "release_lock", "clear_locks"]},
+                "target_id": string,
+            }, ["action"], APP_ONLY_META),
+            tool("app_manage_state_doc", "UI 内部：管理项目账本和工作区。", {
+                "action": {"type": "string", "enum": ["inspect", "scan_init", "pick_folder", "pick_folder_async", "dismiss_new_ws", "clear", "remove_recent"]},
+                "workspace_dir": string, "state_doc_path": string, "overwrite": boolean,
+            }, ["action"], APP_ONLY_META),
         ]
 
         return model_tools + app_tools if client_supports_ui else model_tools
 
     def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        args = args or {}
+        allowed: Dict[str, set] = {
+            "open_swarm_console": {"refresh_quotas", "workspace_dir", "state_action", "state_doc_path", "overwrite_state", "ide_workspaces", "codex_enabled", "service_tier"},
+            "dispatch_swarm_tasks": {"workspace_dir", "state_doc_path", "wait", "tasks"},
+            "codex_review_changes": {"workspace_dir", "extra_requirements", "changed_files", "state_doc_path"},
+            "manage_territory_lock": {"action", "task_id", "worker_name", "workspace_dir", "owned_paths", "state_doc_path"},
+            "get_swarm_task_status": {"task_ids", "wait_seconds"},
+            "app_get_dashboard": {"known_state_mtime_ns"},
+            "app_refresh_all": set(),
+            "app_update_settings": {"settings"},
+            "app_manage_slot": {"action", "slot_id", "display_name", "model"},
+            "app_fetch_api_models": {"auth_mode", "base_url", "api_key", "slot_id"},
+            "app_save_api_slot": {"slot_id", "display_name", "auth_mode", "api_base_url", "api_key", "api_model", "available_models"},
+            "app_run_direct_task": {"payload"},
+            "app_manage_task_or_lock": {"action", "target_id"},
+            "app_manage_state_doc": {"action", "workspace_dir", "state_doc_path", "overwrite"},
+        }
+        required = {
+            "dispatch_swarm_tasks": {"workspace_dir", "tasks"},
+            "codex_review_changes": {"workspace_dir"},
+            "manage_territory_lock": {"action", "task_id"},
+            "app_manage_slot": {"action"}, "app_save_api_slot": {"slot_id"},
+            "app_manage_task_or_lock": {"action"}, "app_manage_state_doc": {"action"},
+        }
 
-        if name in ("open_swarm_console", "sync_project_workspace"):
-            ide_ws = args.get("ide_workspaces")
-            if isinstance(ide_ws, list) and ide_ws and hasattr(self.pool, "set_ide_workspaces"):
-                self.pool.set_ide_workspaces(ide_ws, auto_select=not bool(args.get("workspace_dir")))
+        def invalid(error: Dict[str, Any]) -> Dict[str, Any]:
+            return self._tool_result(error["error"], error, is_error=True)
 
-        if name == "open_swarm_console":
-            if args.get("workspace_dir"):
-                self.pool.manage_project_state_doc(action="inspect", workspace_dir=str(args["workspace_dir"]))
-            snap = (
-                self.pool.refresh_all_slots()
-                if args.get("refresh_quotas")
-                else self.pool.get_dashboard_snapshot()
-            )
-            active_ws = snap["settings"].get("active_workspace_dir", "")
-            ps = snap["project_state"]
-            mode_str = "已启用（混合 Gemini + Codex 多号蜂群）" if snap["settings"]["codex_enabled"] else "已关闭（纯 Antigravity 原生蜂群）"
-            text = (
-                f"GPT 蜂群与多账号控制台已就绪。\n"
-                f"- 当前绑定项目：{active_ws or '未绑定'}（账本：{ps.get('status_label', '未设置')}）\n"
-                f"- Codex 外部蜂群开关：{mode_str}\n"
-                f"- 已连接 ChatGPT 账号：{snap['summary']['connected_slots']}/{snap['summary']['total_slots']}\n"
-                f"- 当前活跃任务：{snap['summary']['active_tasks']} | 持有领地锁：{len(snap['locks'])}\n"
-                f"- 全局速度档位：{snap['settings']['service_tier']}"
-            )
-            if snap.get("ide_workspaces"):
-                text += f"\n- IDE 已打开工作区：{'、'.join(snap['ide_workspaces'])}"
-            return self._tool_result(text, snap)
+        def is_string_list(value: Any) -> bool:
+            return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
-        if name == "sync_project_workspace":
-            target_ws = str(args.get("workspace_dir") or "").strip() or str(
-                self.pool.settings.get("active_workspace_dir") or ""
-            )
-            op = self.pool.manage_project_state_doc(
-                action=str(args.get("action") or "inspect"),
-                workspace_dir=target_ws,
-                state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
-                overwrite=bool(args.get("overwrite", False)),
-            )
-            snap = self.pool.get_dashboard_snapshot()
-            text = (
-                f"项目目录同步结果\n"
-                f"- 目录：{op.get('workspace_dir') or target_ws or '未绑定'}\n"
-                f"- 账本状态：{op.get('status_label', '未设置')}\n"
-                f"- 活跃区字数：{op.get('active_chars', 0)}"
-            )
-            if op.get("error"):
-                text += f"\n- 错误信息：{op['error']}"
-            elif op.get("preview"):
-                text += f"\n\n账本活跃区片段\n{op['preview']}"
-            elif op.get("message"):
-                text += f"\n{op['message']}"
-            return self._tool_result(
-                text,
-                {
-                    "operation": op,
-                    "project_state": snap["project_state"],
-                    "active_workspace_dir": snap["settings"].get("active_workspace_dir", ""),
-                    "recent_workspaces": snap["settings"].get("recent_workspaces", []),
-                    "ide_workspaces": snap.get("ide_workspaces", []),
-                },
-                is_error=not op.get("ok", True),
-            )
+        if name not in allowed:
+            return invalid(make_error("INVALID_ARGUMENT", f"未知工具: {name}"))
+        args = args if args is not None else {}
+        err = validate_known_keys(args, allowed[name], name)
+        if err:
+            return invalid(err)
+        missing = required.get(name, set()) - set(args)
+        if missing:
+            return invalid(make_error("INVALID_ARGUMENT", f"缺少必填参数: {', '.join(sorted(missing))}"))
 
-        if name == "set_codex_swarm_mode":
-            patch: Dict[str, Any] = {"codex_enabled": bool(args.get("codex_enabled", True))}
-            if "service_tier" in args and args["service_tier"]:
-                patch["service_tier"] = str(args["service_tier"])
-            res = self.pool.update_settings(patch)
-            enabled = res["settings"]["codex_enabled"]
-            msg = (
-                "已开启 Codex 外部蜂群模式：后续 `dispatch_swarm_tasks` 将按剩余周配额自动分发至本机多账号池执行。"
-                if enabled
-                else "已关闭 Codex 外部蜂群模式：后续任务不调用 GPT，自动切换为『文件领地锁 + Antigravity 原生子代理 + IQC 只读巡检』。"
-            )
-            return self._tool_result(msg, self.pool.get_dashboard_snapshot())
+        enum_specs = {
+            ("open_swarm_console", "state_action"): {"inspect", "scan_init"},
+            ("open_swarm_console", "service_tier"): {"fast", "ultrafast", "default"},
+            ("manage_territory_lock", "action"): {"acquire", "verify_release"},
+            ("app_manage_slot", "action"): {"add", "remove", "set_default", "login", "login_link", "cancel_login", "logout", "refresh", "fetch_models", "update_model"},
+            ("app_fetch_api_models", "auth_mode"): {"openai_api", "custom_api"},
+            ("app_save_api_slot", "auth_mode"): {"openai_api", "custom_api"},
+            ("app_manage_task_or_lock", "action"): {"cancel_task", "release_lock", "clear_locks"},
+            ("app_manage_state_doc", "action"): {"inspect", "scan_init", "pick_folder", "pick_folder_async", "dismiss_new_ws", "clear", "remove_recent"},
+        }
+        for (tool_name, key), choices in enum_specs.items():
+            if name == tool_name and key in args:
+                err = validate_enum(args[key], choices, key)
+                if err:
+                    return invalid(err)
+
+        list_param = {
+            "open_swarm_console": "ide_workspaces",
+            "codex_review_changes": "changed_files",
+            "get_swarm_task_status": "task_ids",
+            "app_save_api_slot": "available_models",
+        }.get(name)
+        if list_param is not None:
+            value = args.get(list_param)
+            if value is not None and not is_string_list(value):
+                return invalid(make_error("INVALID_ARGUMENT", f"{list_param} 必须为字符串数组"))
+
+        bool_params = {
+            "open_swarm_console": ("refresh_quotas", "overwrite_state", "codex_enabled"),
+            "dispatch_swarm_tasks": ("wait",),
+        }
+        for key in bool_params.get(name, ()):
+            if key in args and not isinstance(args[key], bool):
+                return invalid(make_error("INVALID_ARGUMENT", f"{key} 必须为布尔值"))
+
+        if name == "get_swarm_task_status" and "wait_seconds" in args:
+            seconds = args["wait_seconds"]
+            if not isinstance(seconds, int) or isinstance(seconds, bool):
+                return invalid(make_error("INVALID_ARGUMENT", "wait_seconds 必须为整数"))
+
+        acquire = name == "manage_territory_lock" and args["action"] == "acquire"
+        workspace = None
+        if name in ("dispatch_swarm_tasks", "codex_review_changes") or acquire:
+            raw_workspace = args.get("workspace_dir")
+            workspace = resolve_workspace_directory(raw_workspace)
+            if workspace is None:
+                return invalid(make_error("INVALID_ARGUMENT", f"workspace_dir 无效或目录不存在: '{raw_workspace}'"))
 
         if name == "dispatch_swarm_tasks":
-            res = self.pool.dispatch_parallel_swarm(
-                tasks=list(args.get("tasks") or []),
-                workspace_dir=str(args.get("workspace_dir") or "."),
-                state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
-                wait=bool(args.get("wait", False)),
-            )
-            return self._tool_result(json.dumps(res, ensure_ascii=False, indent=2), res, is_error=not res.get("ok", False))
+            tasks = args.get("tasks")
+            if not isinstance(tasks, list) or not tasks:
+                return invalid(make_error("INVALID_ARGUMENT", "tasks 必须为非空任务数组"))
+            for idx, task in enumerate(tasks):
+                err = validate_known_keys(task, {"title", "prompt", "mode", "owned_paths", "acceptance_criteria", "slot_id", "complexity", "resume_session_id"}, f"tasks[{idx}]")
+                if err:
+                    return invalid(err)
+                missing_task = {"title", "prompt"} - set(task)
+                if missing_task:
+                    return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}] 缺少必填参数: {', '.join(sorted(missing_task))}"))
+                mode = task.get("mode", "work")
+                err = validate_enum(mode, {"work", "resume", "research", "check"}, f"tasks[{idx}].mode")
+                if err:
+                    return invalid(err)
+                owned = task.get("owned_paths")
+                if owned is not None and not is_string_list(owned):
+                    return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}].owned_paths 必须为字符串数组"))
+                if mode in ("work", "resume") and not owned:
+                    return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}] 的 {mode} 模式必须提供非空 owned_paths"))
+                if "complexity" in task:
+                    err = validate_enum(task["complexity"], {"low", "medium", "high"}, f"tasks[{idx}].complexity")
+                    if err:
+                        return invalid(err)
 
-        if name == "codex_run_single_task":
-            mode = str(args.get("mode") or "work")
-            owned = list(args.get("owned_paths") or [])
-            res = self.pool.start_task(
-                title=str(args.get("title") or f"单点任务-{mode}"),
-                prompt=str(args.get("prompt") or ""),
-                workspace_dir=str(args.get("workspace_dir") or "."),
-                mode=mode,
-                owned_paths=owned,
-                state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
-                resume_session_id=str(args.get("resume_session_id") or ""),
-                complexity=str(args.get("complexity") or "medium"),
-                wait=bool(args.get("wait", True)),
-            )
+        if name == "manage_territory_lock":
+            tid = args["task_id"]
+            if not isinstance(tid, str) or not tid.strip():
+                return invalid(make_error("INVALID_ARGUMENT", "task_id 必须为非空字符串"))
+            if acquire and (not is_string_list(args.get("owned_paths")) or not args["owned_paths"]):
+                return invalid(make_error("INVALID_ARGUMENT", "owned_paths 必须为非空字符串数组"))
+
+        if name == "app_update_settings":
+            if "settings" not in args or not isinstance(args["settings"], dict) or not args["settings"]:
+                return invalid(make_error("INVALID_ARGUMENT", "settings 必须为非空字典"))
+
+        if name == "app_run_direct_task":
+            if "payload" not in args or not isinstance(args["payload"], dict) or not args["payload"]:
+                return invalid(make_error("INVALID_ARGUMENT", "payload 必须为非空字典"))
+            payload = args["payload"]
+            err = validate_known_keys(payload, {"title", "slot_id", "mode", "workspace_dir", "owned_paths", "prompt", "wait"}, "payload")
+            if err:
+                return invalid(err)
+            if "mode" in payload:
+                err = validate_enum(payload["mode"], {"work", "review", "research", "resume", "check"}, "payload.mode")
+                if err:
+                    return invalid(err)
+
+        if name == "open_swarm_console":
+            if "codex_enabled" in args or "service_tier" in args:
+                patch = {key: args[key] for key in ("codex_enabled", "service_tier") if key in args}
+                op = self.pool.update_settings(patch)
+                if not op.get("ok", True):
+                    return invalid(make_error("INVALID_ARGUMENT", op.get("error") or "设置更新失败", operation=op))
+            if isinstance(args.get("ide_workspaces"), list):
+                self.pool.set_ide_workspaces(args["ide_workspaces"], auto_select=not bool(args.get("workspace_dir")))
+            if args.get("workspace_dir") or args.get("state_action"):
+                op = self.pool.manage_project_state_doc(
+                    action=str(args.get("state_action") or "inspect"),
+                    workspace_dir=str(args.get("workspace_dir") or self.pool.settings.get("active_workspace_dir") or ""),
+                    state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
+                    overwrite=bool(args.get("overwrite_state", False)),
+                )
+                if not op.get("ok", True):
+                    return self._tool_result(op.get("error") or op.get("message") or "项目账本操作失败", op, is_error=True)
+            snap = self.pool.refresh_all_slots() if args.get("refresh_quotas") else self.pool.get_dashboard_snapshot()
+            settings = snap["settings"]
+            summary = snap["summary"]
+            ps = snap.get("project_state") or {}
+            runtime = snap.get("server_meta") or {}
+            text = (f"蜂群控制台 v{runtime.get('version', PLUGIN_VERSION)}；进程{'已过期' if runtime.get('stale_process') else '正常'}。"
+                    f"项目：{settings.get('active_workspace_dir') or '未绑定'}，账本：{ps.get('status_label', '未设置')}；"
+                    f"引擎：{'Codex 混合' if settings.get('codex_enabled') else 'Antigravity 原生'} / {settings.get('service_tier')}；"
+                    f"账号：{summary.get('connected_slots', 0)}/{summary.get('total_slots', 0)}；"
+                    f"活跃任务：{summary.get('active_tasks', 0)}，领地锁：{len(snap.get('locks', []))}。")
+            return self._tool_result(text, snap)
+
+        if name == "dispatch_swarm_tasks":
+            tasks = args["tasks"]
+            if len(tasks) == 1 and bool(args.get("wait", False)):
+                task = tasks[0]
+                res = self.pool.start_task(
+                    title=str(task["title"]), prompt=str(task["prompt"]),
+                    workspace_dir=str(workspace), mode=str(task.get("mode") or "work"),
+                    owned_paths=task.get("owned_paths"),
+                    state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
+                    acceptance_criteria=str(task.get("acceptance_criteria") or ""),
+                    preferred_slot_id=str(task.get("slot_id") or "auto"),
+                    resume_session_id=str(task.get("resume_session_id") or ""),
+                    complexity=str(task.get("complexity") or "medium"), wait=True,
+                )
+            else:
+                res = self.pool.dispatch_parallel_swarm(tasks, str(workspace), str(args.get("state_doc_path") or "docs/STATE.md"), args.get("wait", False))
             return self._tool_result(json.dumps(res, ensure_ascii=False, indent=2), res, is_error=not res.get("ok", False))
 
         if name == "codex_review_changes":
             raw_cf = args.get("changed_files")
-            cf_list = [str(x) for x in raw_cf if str(x).strip()] if isinstance(raw_cf, list) else None
-            res = self.pool.start_task(
-                title="IQC 改动终审",
-                prompt=str(args.get("extra_requirements") or ""),
-                workspace_dir=str(args.get("workspace_dir") or "."),
-                mode="review",
-                owned_paths=[],
-                state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
-                changed_files=cf_list,
-                wait=True,
-            )
+            cf_list = [x for x in raw_cf if x.strip()] if raw_cf is not None else None
+            res = self.pool.start_task(title="IQC 改动终审", prompt=str(args.get("extra_requirements") or ""),
+                workspace_dir=str(workspace), mode="review", owned_paths=[],
+                state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"), changed_files=cf_list, wait=True)
             return self._tool_result(json.dumps(res, ensure_ascii=False, indent=2), res, is_error=not res.get("ok", False))
 
-        if name == "acquire_territory_lock":
-            ok, msg, rec = self.pool.locks.acquire_lock(
-                task_id=str(args.get("task_id") or "native-task"),
-                worker_name=str(args.get("worker_name") or "native-worker"),
-                engine="native",
-                workspace_dir=str(args.get("workspace_dir") or "."),
-                owned_paths=list(args.get("owned_paths") or []),
-                state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
-            )
-            payload = {"ok": ok, "message": msg, "lock_id": rec.lock_id if rec else None}
-            return self._tool_result(json.dumps(payload, ensure_ascii=False, indent=2), payload, is_error=not ok)
-
-        if name == "verify_and_release_lock":
-            tid = str(args.get("task_id") or "")
-            audit = self.pool.locks.audit_and_release(tid)
-            with self.pool._mutex:
-                if tid in self.pool.tasks:
-                    t = self.pool.tasks[tid]
-                    t.changed_files = list(audit.get("changed_files", []))
-                    t.boundary_violations = list(audit.get("boundary_violations", []))
-                    t.status = "boundary_violation" if t.boundary_violations else "completed"
-                    t.finished_at = __import__("time").time()
-                    self.pool._save_state()
-            has_violation = bool(audit.get("boundary_violations"))
-            return self._tool_result(json.dumps(audit, ensure_ascii=False, indent=2), audit, is_error=has_violation)
+        if name == "manage_territory_lock":
+            if acquire:
+                ok, msg, rec = self.pool.locks.acquire_lock(task_id=tid, worker_name=str(args.get("worker_name") or "native-worker"),
+                    engine="native", workspace_dir=str(workspace), owned_paths=args["owned_paths"],
+                    state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"))
+                res = {"ok": ok, "message": msg, "lock_id": rec.lock_id if rec else None}
+            else:
+                res = self.pool.locks.audit_and_release(tid)
+                if not res.get("found"):
+                    return invalid(make_error("INVALID_ARGUMENT", f"未找到对应的活跃文件领地锁: '{tid}'"))
+                with self.pool._mutex:
+                    if tid in self.pool.tasks:
+                        task = self.pool.tasks[tid]
+                        task.changed_files = list(res.get("changed_files", []))
+                        task.boundary_violations = list(res.get("boundary_violations", []))
+                        task.status = "boundary_violation" if task.boundary_violations else "completed"
+                        task.finished_at = __import__("time").time()
+                        self.pool._save_state()
+            return self._tool_result(json.dumps(res, ensure_ascii=False, indent=2), res,
+                is_error=not res.get("ok", True) or bool(res.get("boundary_violations")))
 
         if name == "get_swarm_task_status":
             raw_ids = args.get("task_ids")
-            tids = [str(x) for x in raw_ids if str(x).strip()] if isinstance(raw_ids, list) else None
-            res = self.pool.get_tasks_status(task_ids=tids, wait_seconds=int(args.get("wait_seconds") or 0))
+            tids = [x for x in raw_ids if x.strip()] if raw_ids is not None else None
+            res = self.pool.get_tasks_status(task_ids=tids, wait_seconds=args.get("wait_seconds", 0))
             return self._tool_result(json.dumps(res, ensure_ascii=False, indent=2), res)
 
-        # -------- UI App-Only Tools --------
         if name == "app_get_dashboard":
-            snap = self.pool.get_dashboard_snapshot()
+            snap = self.pool.get_dashboard_snapshot(known_state_mtime_ns=int(args.get("known_state_mtime_ns") or 0))
             return self._tool_result("ok", snap)
-
         if name == "app_refresh_all":
-            snap = self.pool.refresh_all_slots()
-            return self._tool_result("refreshed", snap)
-
+            return self._tool_result("refreshed", self.pool.refresh_all_slots())
         if name == "app_update_settings":
-            patch = dict(args.get("settings") or {})
-            self.pool.update_settings(patch)
+            op = self.pool.update_settings(args["settings"])
             snap = self.pool.get_dashboard_snapshot()
-            return self._tool_result("updated", snap)
-
+            if not op.get("ok", True):
+                snap["operation"] = op
+            return self._tool_result("updated" if op.get("ok", True) else op.get("error", "更新失败"), snap, is_error=not op.get("ok", True))
         if name == "app_manage_slot":
-            act = str(args.get("action") or "")
-            sid = str(args.get("slot_id") or "")
-            if act == "add":
-                op = self.pool.add_slot(sid, str(args.get("display_name") or ""))
-            elif act == "remove":
-                op = self.pool.remove_slot(sid)
-            elif act == "set_default":
-                op = self.pool.set_default_slot(sid)
-            elif act == "login":
-                op = self.pool.trigger_slot_login(sid)
-            elif act == "login_link":
-                op = self.pool.start_slot_login_link(sid, open_browser=False)
-            elif act == "cancel_login":
-                op = self.pool.cancel_slot_login(sid)
-            elif act == "logout":
-                op = self.pool.logout_slot(sid)
-            elif act == "refresh":
-                op = self.pool.refresh_slot(sid)
-            elif act == "fetch_models":
-                op = self.pool.fetch_api_models(slot_id=sid)
-            elif act == "update_model":
-                op = self.pool.update_slot_model(sid, str(args.get("model") or ""))
-            else:
-                op = {"ok": False, "error": f"未知槽位操作: {act}"}
-            snap = self.pool.get_dashboard_snapshot()
-            snap["operation"] = op
+            act, sid = args["action"], str(args.get("slot_id") or "")
+            if act == "add": op = self.pool.add_slot(sid, str(args.get("display_name") or ""))
+            elif act == "remove": op = self.pool.remove_slot(sid)
+            elif act == "set_default": op = self.pool.set_default_slot(sid)
+            elif act == "login": op = self.pool.trigger_slot_login(sid)
+            elif act == "login_link": op = self.pool.start_slot_login_link(sid, open_browser=False)
+            elif act == "cancel_login": op = self.pool.cancel_slot_login(sid)
+            elif act == "logout": op = self.pool.logout_slot(sid)
+            elif act == "refresh": op = self.pool.refresh_slot(sid)
+            elif act == "fetch_models": op = self.pool.fetch_api_models(slot_id=sid)
+            else: op = self.pool.update_slot_model(sid, str(args.get("model") or ""))
+            snap = self.pool.get_dashboard_snapshot(); snap["operation"] = op
             return self._tool_result(op.get("message") or op.get("error") or "done", snap, is_error=not op.get("ok", False))
-
         if name == "app_fetch_api_models":
-            op = self.pool.fetch_api_models(
-                base_url=str(args.get("base_url") or ""),
-                api_key=str(args.get("api_key") or ""),
-                auth_mode=str(args.get("auth_mode") or "custom_api"),
-                slot_id=str(args.get("slot_id") or ""),
-            )
-            snap = self.pool.get_dashboard_snapshot()
-            snap["operation"] = op
-            return self._tool_result(op.get("message") or op.get("error") or "done", snap, is_error=not op.get("ok", False))
-
-        if name == "app_save_api_slot":
-            raw_models = args.get("available_models")
-            models_arg = list(raw_models) if isinstance(raw_models, list) else None
-            op = self.pool.save_api_slot(
-                slot_id=str(args.get("slot_id") or ""),
-                display_name=str(args.get("display_name") or ""),
-                auth_mode=str(args.get("auth_mode") or "custom_api"),
-                api_base_url=str(args.get("api_base_url") or ""),
-                api_key=str(args.get("api_key") or ""),
-                api_model=str(args.get("api_model") or ""),
-                available_models=models_arg,
-            )
-            snap = self.pool.get_dashboard_snapshot()
-            snap["operation"] = op
-            return self._tool_result(op.get("message") or op.get("error") or "done", snap, is_error=not op.get("ok", False))
-
-        if name == "app_run_direct_task":
-            p = dict(args.get("payload") or {})
+            op = self.pool.fetch_api_models(base_url=str(args.get("base_url") or ""), api_key=str(args.get("api_key") or ""), auth_mode=str(args.get("auth_mode") or "custom_api"), slot_id=str(args.get("slot_id") or ""))
+        elif name == "app_save_api_slot":
+            models = args.get("available_models")
+            op = self.pool.save_api_slot(slot_id=str(args.get("slot_id") or ""), display_name=str(args.get("display_name") or ""), auth_mode=str(args.get("auth_mode") or "custom_api"), api_base_url=str(args.get("api_base_url") or ""), api_key=str(args.get("api_key") or ""), api_model=str(args.get("api_model") or ""), available_models=models)
+        elif name == "app_run_direct_task":
+            p = args["payload"]
             mode = str(p.get("mode") or "check")
-            raw_owned = str(p.get("owned_paths") or "").strip()
-            owned = [x.strip() for x in raw_owned.split(",") if x.strip()] if raw_owned else []
-            op = self.pool.start_task(
-                title=str(p.get("title") or f"面板直连-{mode}"),
-                prompt=str(p.get("prompt") or "只回复这一句: GPT 已接通"),
-                workspace_dir=str(p.get("workspace_dir") or os.getcwd()),
-                mode=mode,
-                owned_paths=owned,
-                preferred_slot_id=str(p.get("slot_id") or "auto"),
-                wait=bool(p.get("wait", mode == "check")),
-            )
-            snap = self.pool.get_dashboard_snapshot()
-            snap["operation"] = op
-            return self._tool_result("task_submitted", snap, is_error=not op.get("ok", False))
-
-        if name == "app_manage_task_or_lock":
-            act = str(args.get("action") or "")
-            tid = str(args.get("target_id") or "")
-            if act == "cancel_task":
-                op = self.pool.cancel_task(tid)
-            elif act == "release_lock":
-                released = self.pool.locks.force_release(tid)
-                op = {"ok": released}
-            elif act == "clear_locks":
-                cnt = self.pool.locks.clear_all_locks()
-                op = {"ok": True, "cleared": cnt}
-            else:
-                op = {"ok": False, "error": f"未知操作: {act}"}
-            snap = self.pool.get_dashboard_snapshot()
-            snap["operation"] = op
-            return self._tool_result("ok", snap)
-
-        if name == "app_manage_state_doc":
-            act = str(args.get("action") or "inspect")
-            op = self.pool.manage_project_state_doc(
-                action=act,
-                workspace_dir=str(args.get("workspace_dir") or ""),
-                state_doc_path=str(args.get("state_doc_path") or ""),
-                overwrite=bool(args.get("overwrite", False)),
-            )
-            snap = self.pool.get_dashboard_snapshot()
-            snap["operation"] = op
-            return self._tool_result(op.get("message") or op.get("error") or "ok", snap, is_error=not op.get("ok", True))
-
-        return self._tool_result(f"未知工具: {name}", {"error": f"Unknown tool: {name}"}, is_error=True)
+            raw_owned = p.get("owned_paths")
+            owned = [x.strip() for x in raw_owned.split(",") if x.strip()] if isinstance(raw_owned, str) else raw_owned
+            op = self.pool.start_task(title=str(p.get("title") or f"面板直连-{mode}"), prompt=str(p.get("prompt") or "只回复这一句: GPT 已接通"), workspace_dir=p.get("workspace_dir", ""), mode=mode, owned_paths=owned, preferred_slot_id=str(p.get("slot_id") or "auto"), wait=bool(p.get("wait", mode == "check")))
+        elif name == "app_manage_task_or_lock":
+            act, tid = args["action"], str(args.get("target_id") or "")
+            if act == "cancel_task": op = self.pool.cancel_task(tid)
+            elif act == "release_lock": op = {"ok": self.pool.locks.force_release(tid)}
+            else: op = {"ok": True, "cleared": self.pool.locks.clear_all_locks()}
+        else:
+            op = self.pool.manage_project_state_doc(action=args["action"], workspace_dir=str(args.get("workspace_dir") or ""), state_doc_path=str(args.get("state_doc_path") or ""), overwrite=bool(args.get("overwrite", False)))
+        snap = self.pool.get_dashboard_snapshot()
+        snap["operation"] = op
+        return self._tool_result(op.get("message") or op.get("error") or "ok", snap, is_error=not op.get("ok", True))
 
     @staticmethod
     def _tool_result(text: str, structured: Dict[str, Any], is_error: bool = False) -> Dict[str, Any]:
@@ -810,7 +581,7 @@ class StdioMcpServer:
                     self.client_supports_ui = True
                 result = {
                     "protocolVersion": params.get("protocolVersion") or "2025-06-18",
-                    "serverInfo": {"name": "swarm-company-hub", "version": "1.3.1"},
+                    "serverInfo": {"name": "swarm-company-hub", "version": PLUGIN_VERSION},
                     "capabilities": {
                         "tools": {"listChanged": False},
                         "resources": {"subscribe": False, "listChanged": False},

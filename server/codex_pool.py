@@ -2,8 +2,7 @@
 """
 Multi-Account Codex Swarm Pool Manager (Thin Facade).
 
-Composes the modular `server/pool/` mixins into `CodexSwarmPool` while re-exporting
-all legacy public symbols for 100% backward compatibility with `mcp_server.py` and tests.
+Composes the modular `server/pool/` mixins into `CodexSwarmPool`.
 """
 
 from __future__ import annotations
@@ -16,40 +15,17 @@ import threading
 import time
 from dataclasses import asdict, fields as dc_fields
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
-from pool.codex_cli import (
-    CodexCliMixin,
-    _decode_jwt_email_and_plan,
-    _format_reset_ts,
-    _kill_process_tree,
-    discover_codex_binary,
-)
-from pool.models import (
-    DEFAULT_OPENAI_API_BASE,
-    SLOT_ID_RE,
-    AccountSlot,
-    SwarmTaskItem,
-    _ensure_v1_path,
-    _extract_host,
-    _mask_api_key,
-    _normalize_api_base_url,
-    _toml_escape,
-)
+from config import validate_known_keys, make_error
+from pool.billing import BillingMixin
+from pool.codex_cli import CodexCliMixin, discover_codex_binary
+from pool.models import DEFAULT_OPENAI_API_BASE, SLOT_ID_RE, AccountSlot, SwarmTaskItem
 from pool.oauth_flow import OAuthFlowMixin
-from pool.proxy_net import (
-    ApiSlotMixin,
-    _PROXY_PROBE_CACHE,
-    _probe_proxy_route,
-    _proxy_fallback_candidates,
-    _resolve_adaptive_proxy,
-)
+from pool.proxy_net import ApiSlotMixin
 from pool.task_runner import TaskRunnerMixin
-from pool.telemetry import TelemetryMixin, _read_log_tail
+from pool.telemetry import TelemetryMixin
 from territory_lock import TerritoryLockManager
-
-
-PLUGIN_ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 __all__ = [
@@ -58,19 +34,6 @@ __all__ = [
     "AccountSlot",
     "SwarmTaskItem",
     "discover_codex_binary",
-    "_resolve_adaptive_proxy",
-    "_read_log_tail",
-    "_mask_api_key",
-    "_normalize_api_base_url",
-    "_ensure_v1_path",
-    "_extract_host",
-    "_toml_escape",
-    "_decode_jwt_email_and_plan",
-    "_format_reset_ts",
-    "_kill_process_tree",
-    "_PROXY_PROBE_CACHE",
-    "_proxy_fallback_candidates",
-    "_probe_proxy_route",
     "CodexSwarmPool",
 ]
 
@@ -81,6 +44,7 @@ class CodexSwarmPool(
     OAuthFlowMixin,
     TelemetryMixin,
     TaskRunnerMixin,
+    BillingMixin,
 ):
     """Manages multi-account CODEX_HOME slots, quota telemetry, territory locks, and optional Codex dispatch."""
 
@@ -105,6 +69,8 @@ class CodexSwarmPool(
         self._jsonl_cache: Dict[str, Tuple[int, int, float, int, int]] = {}
         self._session_slot_map: Dict[str, str] = {}
         self.ide_workspaces: List[str] = []
+        self.newly_opened_workspaces: List[str] = []
+        self._known_ide_norm: Set[str] = set()
 
         # Global settings (including the first-class optional Codex switch!)
         self.settings: Dict[str, Any] = {
@@ -117,7 +83,6 @@ class CodexSwarmPool(
             "review_slot_id": "antigravity",  # "antigravity" = Gemini native iqc-auditor; "" or slot_id = external Codex/API reviewer
             "review_reasoning_effort": "auto",  # "auto" | "low" | "medium" | "high" | "xhigh"
             "use_cli_default_model": True,  # Safe default if custom slug isn't in user's account cache
-            "reasoning_effort": "auto",  # Legacy fallback for work/review effort
             "max_parallel_workers": 0,  # 0 = unlimited; >0 = cap concurrent dispatched tasks per batch
             "allow_nested_subagents": False,  # False = flat 2-tier swarm; True = allow workers to spawn nested sub-agents inside their territory
             "require_state_doc": True,  # Hard gate: require valid docs/STATE.md before dispatching work tasks
@@ -125,7 +90,6 @@ class CodexSwarmPool(
             "recent_workspaces": [],
             "state_doc_path": "docs/STATE.md",
             "inject_guardrails": True,
-            "allow_api_key": False,
             "min_reserve_quota_pct": 3.0,
         }
 
@@ -140,20 +104,6 @@ class CodexSwarmPool(
                     self._write_slot_api_config(_s)
                 except Exception:
                     pass
-
-    @staticmethod
-    def _is_plugin_self_dir(path_str: str) -> bool:
-        if not isinstance(path_str, str) or not path_str.strip():
-            return False
-        try:
-            resolved = Path(os.path.normcase(str(Path(path_str).expanduser().resolve())))
-            plugin_root = Path(os.path.normcase(str(PLUGIN_ROOT_DIR)))
-            if resolved == plugin_root:
-                return True
-            resolved.relative_to(plugin_root)
-            return True
-        except (OSError, RuntimeError, ValueError):
-            return False
 
     def set_ide_workspaces(self, paths: List[str], auto_select: bool = True) -> List[str]:
         cleaned: List[str] = []
@@ -173,19 +123,33 @@ class CodexSwarmPool(
                 cleaned.append(normalized)
 
         with self._mutex:
+            prev_known = set(self._known_ide_norm)
             self.ide_workspaces = cleaned
-            if auto_select and cleaned:
-                preferred = [p for p in cleaned if not self._is_plugin_self_dir(p)]
-                target = preferred[0] if preferred else cleaned[0]
-                cur_ws = str(self.settings.get("active_workspace_dir") or "").strip()
-                cur_invalid = (not cur_ws) or (not Path(cur_ws).expanduser().is_dir())
-                cur_is_plugin = bool(cur_ws) and self._is_plugin_self_dir(cur_ws) and bool(preferred)
-                if cur_invalid or cur_is_plugin:
-                    self.settings["active_workspace_dir"] = target
-                    record_recent = getattr(self, "_record_recent_workspace", None)
-                    if callable(record_recent):
-                        record_recent(target)
-                    self._save_state()
+            ide_map = {os.path.normcase(p): p for p in cleaned}
+            cur_ws = str(self.settings.get("active_workspace_dir") or "").strip()
+            if not cur_ws and auto_select and cleaned:
+                target = cleaned[0]
+                for recent in self.settings.get("recent_workspaces") or []:
+                    if isinstance(recent, str) and os.path.normcase(recent) in ide_map:
+                        target = ide_map[os.path.normcase(recent)]
+                        break
+                self.settings["active_workspace_dir"] = target
+                self._record_recent_workspace(target)
+                self.newly_opened_workspaces = []
+                self._save_state()
+            elif cur_ws:
+                cur_norm = os.path.normcase(str(Path(cur_ws).expanduser().resolve()))
+                self.newly_opened_workspaces = [
+                    ide_map[key] for p in self.newly_opened_workspaces
+                    if (key := os.path.normcase(p)) in ide_map and key != cur_norm
+                ]
+                if prev_known:
+                    pending = {os.path.normcase(p) for p in self.newly_opened_workspaces}
+                    self.newly_opened_workspaces.extend(
+                        p for key, p in ide_map.items()
+                        if key not in prev_known and key != cur_norm and key not in pending
+                    )
+            self._known_ide_norm = set(ide_map)
             return list(self.ide_workspaces)
 
     def _load_state(self) -> None:
@@ -195,7 +159,9 @@ class CodexSwarmPool(
             raw = json.loads(self.state_file.read_text(encoding="utf-8"))
             saved_settings = raw.get("settings", {})
             if isinstance(saved_settings, dict):
-                self.settings.update(saved_settings)
+                if "reasoning_effort" in saved_settings and "work_reasoning_effort" not in saved_settings:
+                    self.settings["work_reasoning_effort"] = saved_settings["reasoning_effort"]
+                self.settings.update({k: v for k, v in saved_settings.items() if k in self.settings})
             slot_allowed = {f.name for f in dc_fields(AccountSlot)}
             for sid, sdata in raw.get("slots", {}).items():
                 if not isinstance(sdata, dict):
@@ -294,32 +260,58 @@ class CodexSwarmPool(
             return {"ok": True}
 
     def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
-        allowed_keys = {
-            "codex_enabled",
-            "service_tier",
-            "work_model",
-            "work_slot_id",
-            "work_reasoning_effort",
-            "review_model",
-            "review_slot_id",
-            "review_reasoning_effort",
-            "use_cli_default_model",
-            "reasoning_effort",
-            "max_parallel_workers",
-            "allow_nested_subagents",
-            "require_state_doc",
-            "active_workspace_dir",
-            "recent_workspaces",
-            "state_doc_path",
-            "inject_guardrails",
-            "allow_api_key",
-            "min_reserve_quota_pct",
-        }
         with self._mutex:
-            for k, v in patch.items():
-                if k in allowed_keys:
-                    if k == "recent_workspaces" and isinstance(v, list):
-                        v = list(dict.fromkeys(item.strip() for item in v if isinstance(item, str) and item.strip()))[:10]
-                    self.settings[k] = v
+            allowed_keys = set(self.settings.keys())
+            err = validate_known_keys(patch, allowed_keys, "settings")
+            if err is not None:
+                return err
+            bool_keys = {
+                "codex_enabled", "use_cli_default_model", "allow_nested_subagents",
+                "require_state_doc", "inject_guardrails",
+            }
+            string_keys = {
+                "work_model", "work_slot_id", "review_model", "review_slot_id",
+                "active_workspace_dir", "state_doc_path",
+            }
+            validated_patch = dict(patch)
+            for key, value in patch.items():
+                if key in bool_keys and not isinstance(value, bool):
+                    return make_error("INVALID_ARGUMENT", f"{key} 必须为布尔值")
+                if key == "max_parallel_workers" and (
+                    not isinstance(value, int) or isinstance(value, bool) or value < 0
+                ):
+                    return make_error("INVALID_ARGUMENT", "max_parallel_workers 必须为非负整数")
+                if key == "min_reserve_quota_pct":
+                    if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                            or not 0 <= value <= 100):
+                        return make_error("INVALID_ARGUMENT", "min_reserve_quota_pct 必须为 0 到 100 之间的数值")
+                    validated_patch[key] = float(value)
+                if key in string_keys and not isinstance(value, str):
+                    return make_error("INVALID_ARGUMENT", f"{key} 必须为字符串")
+                if key == "recent_workspaces" and (
+                    not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+                ):
+                    return make_error("INVALID_ARGUMENT", "recent_workspaces 必须为字符串列表")
+            if "service_tier" in patch and patch["service_tier"] not in ("fast", "ultrafast", "default"):
+                return make_error("INVALID_ARGUMENT", "service_tier 必须为 fast、ultrafast 或 default")
+            for key in ("work_reasoning_effort", "review_reasoning_effort"):
+                if key in patch and patch[key] not in ("auto", "low", "medium", "high", "xhigh"):
+                    return make_error("INVALID_ARGUMENT", f"{key} 必须为 auto、low、medium、high 或 xhigh")
+            if "recent_workspaces" in patch:
+                recent = []
+                seen = set()
+                for item in patch["recent_workspaces"]:
+                    if not item.strip():
+                        continue
+                    path = str(Path(item.strip()).expanduser().resolve())
+                    key = os.path.normcase(path)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    recent.append(path)
+                    if len(recent) == 10:
+                        break
+                validated_patch["recent_workspaces"] = recent
+            self.settings.update(validated_patch)
             self._save_state()
             return {"ok": True, "settings": dict(self.settings)}

@@ -14,10 +14,10 @@ Gemini 与 GPT（如 GPT-6 / GPT-5 推理系列 Astra、Sol、Terra）的底层�
 
 ## Step 1：拆解交付物并核对目标项目事实
 
-- **锁定目标项目与账本（防错目录铁律）**：先确认本次任务对应的目标 `workspace_dir`（严禁将插件目录 `~/.gemini/config/plugins/swarm-company-hub` 误当作业务项目），通过 `sync_project_workspace` 对齐控制台与该项目的 `docs/STATE.md`。
-- **一单只做一个闭环交付物**：互不依赖的模块拆成多张工单并行派发，每张工单绑定互不重叠的 `owned_paths`（专属可写文件/目录白名单，禁止包含 `docs/STATE.md` 与 `rules/AGENTS.md`）。
-- **派单前事实核验（铁律）**：核对目标项目 `docs/STATE.md` 与源码中的真实文件名、DOM ID、函数签名、数据库字段与依赖版本——GPT 工蜂拿到错误前提时会照错硬写或触发防幻觉停工。若多个工蜂同波次并行依赖彼此新增的接口或 DOM ID，必须在 `<uncertainty_and_ambiguity>` 中显式注明“由同波次并行队友按 `docs/STATE.md` 契约同步新增，不得因此判定事实冲突停工”。
-- **缺阻塞性业务决策时先问老板**：涉及业务逻辑分叉、金额规则或不可逆删改时，先向用户提 1-3 个带默认建议的问题拍板后再派单；局部技术细节直接给定合理默认方案。
+- **锁定目标项目与账本**：先确认目标 `workspace_dir`，通过 `open_swarm_console(workspace_dir=...)` 对齐控制台与该项目的 `docs/STATE.md` 及 `docs/PREVENTION.md`。
+- **单文件聚焦与依赖分波**：一单尽量只负责一个文件，绑定互不重叠的 `owned_paths`（严禁含 `docs/STATE.md`、`docs/PREVENTION.md`、`rules/AGENTS.md`）。有跨文件接口或 DOM 依赖的任务必须分波派发（提供契约波先落盘，依赖波后执行）。
+- **事实当场核验（铁律）**：写入工单的真实文件名、DOM ID、函数签名、字段类型一律当场用命令取值，禁止凭记忆或手算差值数量。
+- **缺阻塞性业务决策时先问老板**：涉及业务逻辑分叉或不可逆删改时，先提 1-3 个简明问题拍板后再派单。
 
 ## Step 2：按目标模型选择编译模式
 
@@ -83,4 +83,5 @@ Gemini 与 GPT（如 GPT-6 / GPT-5 推理系列 Astra、Sol、Terra）的底层�
 
 - 删除无效客套与情绪施压（如“请你务必认真”、“给你小费”、全大写感叹号、“穷尽一切可能”）。
 - 消解自相矛盾的规则（例如要求修改某个模块却未将其路径列入 `owned_paths`）。
-- 派单前核对 4 项关键参数：`workspace_dir` 指向目标项目根目录、`owned_paths` 互不重叠且不含只读账本、`complexity` 按常规 `medium`/核心 `high` 填写、`wait=false` 异步派发并用 `wait_command` 后台零 Token 等待。
+- 派单前核对 4 项关键参数：`workspace_dir` 指向目标项目根目录、`owned_paths` 互不重叠且不含受保护账本/规则、`complexity` 按常规 `medium`/核心 `high` 填写、`wait=false` 异步派发并在**同一回合立即启动后台 `wait_any_command`（`wait_tasks.py --any`）增量等待**。
+- 测试约定：工单中要求工蜂仅做本领地语法冒烟与隔离临时目录单测（严禁读写用户真实数据，全链路交由 IQC 统一执行）。

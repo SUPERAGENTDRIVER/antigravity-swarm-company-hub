@@ -14,8 +14,9 @@ tasks from Gemini:
 from __future__ import annotations
 
 import re
+from html import escape
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 ARCHIVE_SPLIT_RE = re.compile(
     r"(?im)^(?:<!--\s*ARCHIVE_START\s*-->|##\s*(?:\d+\.\s*)?历史(?:里程碑)?归档\b.*)$"
@@ -51,30 +52,150 @@ REVIEWER_HARD_RULES = (
 )
 
 
+def check_state_bloat(active_chars: int, limit: int = 8000) -> str:
+    """Return a short reminder when the active state document grows too large."""
+    if active_chars > limit:
+        return (
+            f"状态主账本当前有效内容为 {active_chars} 字符，已超过 {limit} 字符。"
+            "请总指挥将旧里程碑移入 <!-- ARCHIVE_START --> 归档瘦身。"
+        )
+    return ""
+
+
+def _state_keywords(owned_paths: Optional[List[str]], task_text: str) -> set[str]:
+    keywords: set[str] = set()
+    identifier_re = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{2,}")
+    for value in owned_paths or []:
+        path = Path(str(value).replace("\\", "/"))
+        parts = [part for part in path.parts if part not in ("/", "")]
+        for part in parts:
+            keywords.update(match.lower() for match in identifier_re.findall(part))
+            stem = Path(part).stem
+            keywords.update(match.lower() for match in identifier_re.findall(stem))
+    keywords.update(match.lower() for match in identifier_re.findall(task_text or ""))
+    keywords.update(match.lower() for match in re.findall(r"(?i)\bF[1-7]\b", task_text or ""))
+    return keywords
+
+
+def extract_relevant_state_sections(
+    ws: str,
+    rel: str = "docs/STATE.md",
+    owned_paths: Optional[List[str]] = None,
+    task_text: str = "",
+    max_chars: int = 6500,
+) -> Tuple[str, int]:
+    """Read active state text and select complete sections relevant to a task."""
+    try:
+        full = (Path(ws).expanduser().resolve() / rel).resolve()
+        if not full.exists() or not full.is_file():
+            message = f"（未找到状态主文档 {rel}，请严格依据本工单指令执行）"
+            return message, len(message)
+        active_content = full.read_text(encoding="utf-8", errors="replace").strip()
+    except Exception as exc:
+        message = f"（读取状态主文档失败: {exc}）"
+        return message, len(message)
+
+    archive_match = ARCHIVE_SPLIT_RE.search(active_content)
+    if archive_match:
+        active_content = active_content[: archive_match.start()].rstrip()
+    active_chars = len(active_content)
+    if active_chars <= max_chars:
+        return active_content, active_chars
+
+    heading_matches = list(re.finditer(r"(?m)^(?=#{2,3}\s+)", active_content))
+    sections: List[str] = []
+    if heading_matches:
+        sections.append(active_content[: heading_matches[0].start()].rstrip())
+        for index, match in enumerate(heading_matches):
+            end = heading_matches[index + 1].start() if index + 1 < len(heading_matches) else active_chars
+            sections.append(active_content[match.start() : end].rstrip())
+    else:
+        sections = [active_content]
+
+    if not sections[0] and len(sections) > 1:
+        sections = sections[1:]
+
+    titles = [next((line.strip() for line in section.splitlines() if line.startswith("##")), "# 文档概况") for section in sections]
+    keywords = _state_keywords(owned_paths, task_text)
+
+    def section_score(section: str) -> int:
+        words = {word.lower() for word in re.findall(r"[A-Za-z_][A-Za-z0-9_.-]{2,}|\bF[1-7]\b", section, re.I)}
+        return len(keywords & words)
+
+    selected = {0}
+    ranked = sorted(
+        range(1, len(sections)),
+        key=lambda index: (section_score(sections[index]), -index),
+        reverse=True,
+    )
+
+    def assemble(chosen: set[int]) -> str:
+        parts: List[str] = []
+        for index, section in enumerate(sections):
+            if index in chosen:
+                if section:
+                    parts.append(section)
+            else:
+                parts.append(f"[已按任务相关性省略无关章节: {titles[index]}]")
+        return "\n\n".join(parts)
+
+    # Keep the overview and account for omission markers before selecting sections.
+    if len(assemble(selected)) > max_chars and len(sections[0]) > max_chars:
+        marker = "\n...[概况章节过长，已在节末安全截断]"
+        sections[0] = sections[0][: max(0, max_chars - len(marker))].rstrip() + marker
+    for index in ranked:
+        if section_score(sections[index]) <= 0:
+            continue
+        omitted_text = f"[已按任务相关性省略无关章节: {titles[index]}]"
+        available_chars = max_chars - len(assemble(selected)) + len(omitted_text)
+        section = sections[index]
+        if len(section) > max_chars:
+            marker = "\n...[单节超过上限，已在节末安全截断]"
+            if available_chars <= len(marker):
+                continue
+            section = section[: available_chars - len(marker)].rstrip() + marker
+        elif len(section) > available_chars:
+            continue
+        original_section = sections[index]
+        sections[index] = section
+        candidate = selected | {index}
+        if len(assemble(candidate)) <= max_chars:
+            selected = candidate
+        else:
+            sections[index] = original_section
+
+    # A single oversized section is truncated only at its end and marked.
+    if len(sections) == 1 and len(sections[0]) > max_chars:
+        marker = "\n...[单节超过上限，已在节末安全截断]"
+        return sections[0][: max(0, max_chars - len(marker))].rstrip() + marker, active_chars
+    return assemble(selected), active_chars
+
+
 def read_state_doc_excerpt(
     workspace_dir: str,
     state_doc_path: str,
     max_chars: int = 4000,
     strip_archive: bool = True,
 ) -> str:
+    content, _ = extract_relevant_state_sections(
+        workspace_dir,
+        state_doc_path,
+        None,
+        "",
+        max_chars,
+    )
     try:
         full = (Path(workspace_dir).expanduser().resolve() / state_doc_path).resolve()
-        if not full.exists() or not full.is_file():
-            return f"（未找到状态主文档 {state_doc_path}，请严格依据本工单指令执行）"
-        content = full.read_text(encoding="utf-8", errors="replace").strip()
-        stripped_note = ""
-        if strip_archive:
-            m = ARCHIVE_SPLIT_RE.search(content)
-            if m:
-                content = content[: m.start()].rstrip()
-                stripped_note = "\n\n（已自动省略历史归档分区以节省 Token）"
-        if len(content) <= max_chars:
-            return content + stripped_note
-        head = content[: int(max_chars * 0.72)]
-        tail = content[-int(max_chars * 0.28) :]
-        return f"{head}\n\n...[中间部分已精简截断，原长 {len(content)} 字符]...\n\n{tail}{stripped_note}"
-    except Exception as exc:
-        return f"（读取状态主文档失败: {exc}）"
+        source = full.read_text(encoding="utf-8", errors="replace") if full.is_file() else ""
+        archive_match = ARCHIVE_SPLIT_RE.search(source)
+        if archive_match:
+            if strip_archive:
+                content += "\n\n（已自动省略历史归档分区以节省 Token）"
+            else:
+                content += "\n\n" + source[archive_match.start() :].strip()
+    except Exception:
+        pass
+    return content
 
 
 def compile_worker_prompt(
@@ -90,7 +211,14 @@ def compile_worker_prompt(
     if not inject_guardrails:
         return raw_task.strip()
 
-    state_excerpt = read_state_doc_excerpt(workspace_dir, state_doc_path)
+    raw = raw_task.strip()
+    criteria_source = acceptance_criteria or ""
+    state_excerpt, _ = extract_relevant_state_sections(
+        workspace_dir,
+        state_doc_path,
+        owned_paths,
+        f"{raw_task}\n{criteria_source}",
+    )
     owned_block = "\n".join(f"- {p}" for p in owned_paths) if owned_paths else "- （未指定）"
     criteria_text = (
         acceptance_criteria.strip()
@@ -99,11 +227,66 @@ def compile_worker_prompt(
     )
     rules_text = WORKER_HARD_RULES_NESTED if allow_nested_subagents else WORKER_HARD_RULES_FLAT
 
+    is_structured = ("# Role & Objective" in raw) or ("<instructions>" in raw)
+    if is_structured:
+        structured_rules_text = rules_text.replace("<territory_lock>", "领地清单")
+        territory = (
+            "<territory_lock>\n"
+            "唯一允许新建/修改的文件或目录：\n"
+            f"{owned_block}\n"
+            f"只读参考账本（严禁修改）：{state_doc_path}\n"
+            "</territory_lock>"
+        )
+        lock_pattern = re.compile(r"<territory_lock>.*?</territory_lock>", re.S)
+        if lock_pattern.search(raw):
+            raw = lock_pattern.sub("", raw, count=1).strip()
+            raw = lock_pattern.sub("", raw).strip()
+            success_heading = re.search(r"(?m)^# Success Criteria.*$", raw)
+            if success_heading:
+                insert_at = raw.find("\n", success_heading.start())
+                if insert_at >= 0:
+                    raw = raw[: insert_at + 1] + territory + "\n" + raw[insert_at + 1 :]
+                else:
+                    raw += "\n\n" + territory
+            else:
+                raw += "\n\n" + territory
+        else:
+            success_heading = re.search(r"(?m)^# Success Criteria.*$", raw)
+            if success_heading:
+                insert_at = raw.find("\n", success_heading.start())
+                if insert_at >= 0:
+                    raw = raw[: insert_at + 1] + territory + "\n" + raw[insert_at + 1 :]
+                else:
+                    raw += "\n\n" + territory
+            else:
+                raw += "\n\n" + territory
+
+        if "<context>" not in raw:
+            raw += (
+                "\n\n<context>\n"
+                f'<doc id="STATE" path="{state_doc_path}" access="read-only">\n'
+                f"{escape(state_excerpt, quote=False)}\n"
+                "</doc>\n"
+                "</context>"
+            )
+        if "<instructions>" not in raw:
+            raw += f"\n\n<instructions>\n{structured_rules_text}\n</instructions>"
+        if "<output_contract>" not in raw:
+            raw += (
+                "\n\n<output_contract>\n"
+                "完成后请用简明中文汇报修改文件、核心实现、验证结果及风险。\n"
+                "</output_contract>"
+            )
+        guardrail = f"<swarm_guardrail>\n{structured_rules_text}\n</swarm_guardrail>"
+        raw = re.sub(r"<swarm_guardrail>.*?</swarm_guardrail>", "", raw, flags=re.S).strip()
+        raw += "\n\n" + guardrail
+        return raw
+
     return (
         "# Role & Objective\n"
         "你是施工蜂群中的专职开发工蜂。你的唯一目标是在专属文件领地内精准完成下方派工单，不跨界、不扩写、不臆造。\n\n"
         "# Task Assignment\n"
-        f"{raw_task.strip()}\n\n"
+        f"{raw}\n\n"
         "# Success Criteria & Done Definition\n"
         f"- {criteria_text}\n"
         "- 仅修改专属领地允许的文件，绝不触碰领地外文件或状态账本。\n\n"

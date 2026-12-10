@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -23,6 +24,15 @@ from prompt_compiler import ARCHIVE_SPLIT_RE
 
 
 _FOLDER_PICKER_LOCK = threading.Lock()
+_ASYNC_FOLDER_PICK_LOCK = threading.Lock()
+_ASYNC_FOLDER_PICK_STATE: Dict[str, Any] = {
+    "picking": False,
+    "pick_id": "",
+    "done": False,
+    "result": None,
+}
+_STATE_META_CACHE: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+_STATE_META_CACHE_LOCK = threading.Lock()
 
 
 def pick_workspace_directory(initial_dir: str = "", title: str = "选择目标项目文件夹") -> Dict[str, Any]:
@@ -65,11 +75,20 @@ sys.stdout.reconfigure(encoding="utf-8")
 title, init_dir = sys.argv[1], sys.argv[2]
 root = tk.Tk()
 try:
-    root.withdraw()
+    root.overrideredirect(True)
+    root.geometry("1x1+480+320")
+    root.attributes("-alpha", 0.01)
     root.attributes("-topmost", True)
+    root.deiconify()
     root.lift()
     root.focus_force()
     root.update()
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.SetForegroundWindow(root.winfo_id())
+        except Exception:
+            pass
     chosen = filedialog.askdirectory(
         parent=root, title=title, initialdir=init_dir or None, mustexist=True
     )
@@ -90,17 +109,28 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName System.Windows.Forms
 $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$owner = New-Object System.Windows.Forms.Form
 try {
+    $owner.TopMost = $true
+    $owner.ShowInTaskbar = $false
+    $owner.FormBorderStyle = 'None'
+    $owner.Width = 1
+    $owner.Height = 1
+    $owner.Opacity = 0.01
+    $owner.StartPosition = 'CenterScreen'
+    $owner.Show()
+    $owner.Activate()
     $dialog.SelectedPath = $env:SWARM_PICKER_INITIAL_DIR
     $dialog.Description = $env:SWARM_PICKER_TITLE
     $dialog.ShowNewFolderButton = $false
     $chosen = ''
-    if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
         $chosen = $dialog.SelectedPath
     }
     [Console]::WriteLine('PICKED:' + $chosen)
 } finally {
     $dialog.Dispose()
+    $owner.Dispose()
 }
 '''
                 picker_env = dict(os.environ)
@@ -157,7 +187,7 @@ end run
                 "selected": False,
                 "cancelled": True,
                 "workspace_dir": "",
-                "message": "已取消选择文件夹",
+                "message": "已取消",
             }
         chosen_path = str(Path(chosen).expanduser().resolve())
         if not Path(chosen_path).is_dir():
@@ -175,6 +205,54 @@ end run
         return {"ok": False, "selected": False, "cancelled": False, "workspace_dir": "", "error": str(exc)}
     finally:
         _FOLDER_PICKER_LOCK.release()
+
+
+def start_async_folder_pick(initial_dir: str = "", title: str = "选择目标项目文件夹") -> Dict[str, Any]:
+    """Start one folder picker thread on demand and return immediately."""
+    with _ASYNC_FOLDER_PICK_LOCK:
+        if _ASYNC_FOLDER_PICK_STATE["picking"]:
+            return {
+                "ok": True,
+                "picking": True,
+                "already_open": True,
+                "pick_id": _ASYNC_FOLDER_PICK_STATE["pick_id"],
+            }
+
+        pick_id = f"pick-{time.time_ns()}"
+
+        def pick_once() -> None:
+            try:
+                result = pick_workspace_directory(initial_dir, title)
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "selected": False,
+                    "cancelled": False,
+                    "workspace_dir": "",
+                    "error": str(exc),
+                }
+            with _ASYNC_FOLDER_PICK_LOCK:
+                _ASYNC_FOLDER_PICK_STATE.update(picking=False, done=True, result=result)
+
+        previous_state = dict(_ASYNC_FOLDER_PICK_STATE)
+        _ASYNC_FOLDER_PICK_STATE.update(picking=True, pick_id=pick_id, done=False, result=None)
+        try:
+            threading.Thread(target=pick_once, daemon=True).start()
+        except Exception:
+            _ASYNC_FOLDER_PICK_STATE.update(previous_state)
+            raise
+        return {"ok": True, "picking": True, "pick_id": pick_id}
+
+
+def get_async_folder_pick_status(consume: bool = False) -> Dict[str, Any]:
+    """Read the current picker state and optionally consume its completed result."""
+    with _ASYNC_FOLDER_PICK_LOCK:
+        state = dict(_ASYNC_FOLDER_PICK_STATE)
+        if state["result"] is not None:
+            state["result"] = dict(state["result"])
+        if consume and state["done"]:
+            _ASYNC_FOLDER_PICK_STATE.update(done=False, result=None)
+        return state
 
 
 IGNORE_DIRS = {
@@ -210,7 +288,11 @@ TEMPLATE_PLACEHOLDERS = (
 )
 
 
-def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md") -> Dict[str, Any]:
+def inspect_state_doc(
+    workspace_dir: str,
+    state_doc_path: str = "docs/STATE.md",
+    known_mtime_ns: int = 0,
+) -> Dict[str, Any]:
     """Inspect whether workspace has a valid, non-placeholder STATE.md ledger."""
     raw_ws = (workspace_dir or "").strip()
     if not raw_ws:
@@ -229,6 +311,8 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
             "total_chars": 0,
             "est_active_tokens": 0,
             "updated_at": "",
+            "mtime_ns": 0,
+            "unchanged": False,
             "preview": "",
             "content": "",
         }
@@ -254,6 +338,8 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
             "total_chars": 0,
             "est_active_tokens": 0,
             "updated_at": "",
+            "mtime_ns": 0,
+            "unchanged": False,
             "preview": "",
             "content": "",
         }
@@ -277,6 +363,8 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
             "total_chars": 0,
             "est_active_tokens": 0,
             "updated_at": "",
+            "mtime_ns": 0,
+            "unchanged": False,
             "preview": "",
             "content": "",
         }
@@ -298,9 +386,25 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
             "total_chars": 0,
             "est_active_tokens": 0,
             "updated_at": "",
+            "mtime_ns": 0,
+            "unchanged": False,
             "preview": "",
             "content": "",
         }
+
+    st = full.stat()
+    cur_mtime_ns = int(st.st_mtime_ns)
+    cache_key = str(full)
+    if known_mtime_ns and int(known_mtime_ns) == cur_mtime_ns:
+        with _STATE_META_CACHE_LOCK:
+            cached = _STATE_META_CACHE.get(cache_key)
+            if cached is not None and cached[0] == cur_mtime_ns:
+                metadata = dict(cached[1])
+                metadata.update(
+                    workspace_dir=str(ws_path), project_name=ws_path.name, state_doc_path=rel,
+                    unchanged=True, content="", preview="",
+                )
+                return metadata
 
     content = full.read_text(encoding="utf-8", errors="replace")
     m_arch = ARCHIVE_SPLIT_RE.search(content)
@@ -312,12 +416,11 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
         archive_part = ""
 
     is_placeholder = any(marker in active_part for marker in TEMPLATE_PLACEHOLDERS) or len(active_part.strip()) < 60
-    st = full.stat()
     updated_str = dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y/%m/%d %H:%M:%S")
     active_chars = len(active_part)
     archive_chars = len(archive_part)
 
-    return {
+    result = {
         "ok": True,
         "workspace_dir": str(ws_path),
         "project_name": ws_path.name,
@@ -333,9 +436,17 @@ def inspect_state_doc(workspace_dir: str, state_doc_path: str = "docs/STATE.md")
         "total_chars": len(content),
         "est_active_tokens": max(1, active_chars // 2) if active_chars else 0,
         "updated_at": updated_str,
+        "mtime_ns": cur_mtime_ns,
+        "unchanged": False,
         "preview": active_part[:2400],
         "content": content[:24000],
     }
+    metadata = {key: value for key, value in result.items() if key not in ("content", "preview")}
+    with _STATE_META_CACHE_LOCK:
+        if cache_key not in _STATE_META_CACHE and len(_STATE_META_CACHE) >= 32:
+            del _STATE_META_CACHE[next(iter(_STATE_META_CACHE))]
+        _STATE_META_CACHE[cache_key] = (cur_mtime_ns, metadata)
+    return result
 
 
 def _detect_tech_stack(ws_path: Path) -> Tuple[List[str], List[str]]:

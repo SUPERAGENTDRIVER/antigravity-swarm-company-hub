@@ -22,15 +22,15 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
+SERVER_DIR = HERE / "server"
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+from config import resolve_data_dir as _plugin_data_dir
+
+
 PLUGIN_NAME = "swarm-company-hub"
 IGNORE_PATTERNS = shutil.ignore_patterns(".git", "__pycache__", "*.pyc", "*.pyo", "*.zip", ".DS_Store")
-
-
-def _plugin_data_dir() -> Path:
-    agy_data = Path.home() / ".gemini" / "antigravity" / "plugin_data" / PLUGIN_NAME
-    if agy_data.parent.exists():
-        return agy_data.resolve()
-    return (Path.home() / ".gemini" / "swarm-company-data").resolve()
 
 
 def ensure_initial_mode(codex_enabled: bool) -> None:
@@ -100,10 +100,11 @@ def install_plugin_globally(sync_global_rules: bool = False) -> None:
     if sync_global_rules:
         global_agents_md = Path.home() / ".gemini" / "AGENTS.md"
         rule_text = (target_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
-        marker = "# 总包公司蜂群协作章程"
+        marker = "# 总包蜂群通用协作章程"
+        legacy_marker = "# 总包公司蜂群协作章程"
         if global_agents_md.is_file():
             existing = global_agents_md.read_text(encoding="utf-8")
-            if marker not in existing:
+            if marker not in existing and legacy_marker not in existing:
                 global_agents_md.write_text(existing.rstrip() + "\n\n" + rule_text, encoding="utf-8")
                 print(f"[2/3] 已将总包公司章程追加至全局 {global_agents_md}")
             else:

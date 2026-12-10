@@ -17,7 +17,7 @@
   function scheduleDashboardPoll() {
     if (dashboardPollInFlight || !["mcp_app", "http"].includes(transportMode)) return;
     const pendingLogin = latestSnapshot?.slots?.some(slot => !slot.logged_in && slot.pending_auth_url);
-    const delay = getLiveWorkers(latestSnapshot).busy || pendingLogin ? 1500 : 5000;
+    const delay = asyncFolderPicking ? 600 : (getLiveWorkers(latestSnapshot).busy || pendingLogin ? 1500 : 5000);
     if (dashboardPollTimer !== null && dashboardPollDelay === delay) return;
     clearTimeout(dashboardPollTimer);
     dashboardPollDelay = delay;
@@ -29,10 +29,12 @@
     dashboardPollInFlight = true;
     const previous = latestSnapshot;
     try {
-      const snap = await callServerTool("app_get_dashboard", {});
+      const snap = await callServerTool("app_get_dashboard", { known_state_mtime_ns: knownStateMtimeNs });
       if (latestSnapshot === previous ||
           snap?.live_status?.server_time >= latestSnapshot?.live_status?.server_time) {
         renderDashboard(snap, { silent: true });
+      } else {
+        consumeFolderPickFromSnapshot(snap);
       }
     } catch (_) {
       // Keep the last successful snapshot visible while the next poll retries.
@@ -99,6 +101,14 @@
   }
 
   function renderSystemStatus(snap, live, connected) {
+    const verEl = document.getElementById("footerVersionText");
+    if (verEl && snap.server_meta?.version) verEl.textContent = "v" + snap.server_meta.version;
+    const isStale = Boolean(snap.server_meta?.stale_process);
+    document.getElementById("staleProcessBanner").hidden = !isStale;
+    if (isStale) {
+      document.getElementById("staleProcessText").textContent =
+        `⚠️ 后端代码已更新（当前 MCP 进程启动于 ${snap.server_meta.boot_time_str || "较早"}），请重载插件以使新服务端生效。`;
+    }
     const systemDot = document.getElementById("systemDot");
     systemDot.classList.toggle("online", connected && !live.busy);
     systemDot.classList.toggle("busy", live.busy);

@@ -203,6 +203,21 @@
   }
   .brand-mark .icon { width: 19px; height: 19px; }
 
+  .notice-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 7px 11px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 11.5px;
+  }
+  .notice-amber { background: #241B10; border-color: #4D3515; color: #FCD34D; }
+  .notice-blue { background: #131D2E; border-color: #264373; color: var(--blue-text); }
+  .notice-actions { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+
   .workspace-bar {
     margin-top: 10px;
     padding: 9px 12px;
@@ -338,6 +353,7 @@
     border-radius: 9px;
     background: var(--bg-panel);
   }
+  .slot-card.low-balance { border-color: #7F1D1D; box-shadow: inset 0 0 0 1px #7F1D1D44; }
   .card-head { justify-content: space-between; margin-bottom: 10px; }
   .card-title { font-size: 13px; font-weight: 650; gap: 6px; }
   .card-title .icon, .route-head .icon { color: var(--text-sec); }
@@ -400,6 +416,8 @@
     background: var(--border);
   }
   .progress-fill { height: 100%; border-radius: inherit; background: var(--blue); }
+  .progress-fill.low { background: var(--red); }
+  .progress-fill.muted { background: var(--border-hover); }
   .slot-bottom { justify-content: space-between; }
   .slot-btns { gap: 5px; }
   .slot-btns button { min-height: 26px; padding: 3px 8px; font-size: 11px; }
@@ -549,6 +567,9 @@
       <button id="letGeminiDispatchBtn" class="btn-primary">让 Gemini 调度</button>
     </div>
   </header>
+
+  <div id="staleProcessBanner" class="notice-banner notice-amber" role="status" hidden><span id="staleProcessText">后端代码已更新，请在插件面板重载本插件以使新服务端逻辑生效。</span></div>
+  <div id="newWorkspaceBanner" class="notice-banner notice-blue" role="status" hidden><span id="newWorkspaceText" class="truncate"></span><div class="notice-actions"><button id="switchNewWorkspaceBtn" type="button" class="btn-primary btn-sm">立即切换</button><button id="dismissNewWorkspaceBtn" type="button" class="btn-sm">知道了</button></div></div>
 
   <section id="workspaceBar" class="workspace-bar" aria-label="目标项目与状态账本">
     <div class="workspace-bar-head">
@@ -921,7 +942,7 @@
   <footer class="system-footer">
     <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
     <span class="footer-divider" aria-hidden="true">|</span>
-    <span>v1.3.1</span>
+    <span id="footerVersionText">v1.4.0</span>
     <span class="footer-divider" aria-hidden="true">|</span>
     <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
   </footer>
@@ -934,6 +955,10 @@
   let rpcSeq = 1;
   const pendingRpc = new Map();
   let latestSnapshot = null;
+  let knownStateMtimeNs = 0;
+  let cachedStateDoc = { workspace_dir: "", mtime_ns: 0, content: "", preview: "" };
+  let pendingFolderPickWaiters = [];
+  let asyncFolderPicking = false;
   let fetchedApiModelsCache = [];
   let dashboardControlsReady = false;
   let editedBeforeFirstSync = false;
@@ -944,6 +969,26 @@
   }
   document.addEventListener("input", trackEarlyEdit);
   document.addEventListener("change", trackEarlyEdit);
+
+  function hydrateSnapshotStateDoc(snap) {
+    if (!snap || !snap.project_state) return snap;
+    const ps = snap.project_state;
+    if (ps.unchanged && ps.mtime_ns > 0 && ps.mtime_ns === cachedStateDoc.mtime_ns &&
+        ps.workspace_dir === cachedStateDoc.workspace_dir) {
+      ps.content = cachedStateDoc.content;
+      ps.preview = cachedStateDoc.preview;
+    } else if (ps.exists && ps.mtime_ns > 0) {
+      knownStateMtimeNs = ps.mtime_ns;
+      cachedStateDoc = {
+        workspace_dir: ps.workspace_dir || "", mtime_ns: ps.mtime_ns,
+        content: ps.content || "", preview: ps.preview || ""
+      };
+    } else if (!ps.exists) {
+      knownStateMtimeNs = 0;
+      cachedStateDoc = { workspace_dir: "", mtime_ns: 0, content: "", preview: "" };
+    }
+    return snap;
+  }
 
   function makeEmptyState(reason) {
     return {
@@ -982,6 +1027,8 @@
       locks: [],
       tasks: [],
       ide_workspaces: [],
+      newly_opened_workspaces: [],
+      server_meta: { version: "1.4.0", stale_process: false },
       operation: reason ? { ok: false, error: reason } : undefined
     };
   }
@@ -1075,13 +1122,13 @@
       try {
         await sendPostMessageRpc("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "gpt-swarm-console", version: "1.3.1" },
+          appInfo: { name: "gpt-swarm-console", version: "1.4.0" },
           appCapabilities: { availableDisplayModes: ["inline"] }
         }, 5000);
         window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
         transportMode = "mcp_app";
         try {
-          const res = await callServerTool("app_get_dashboard", {});
+          const res = await callServerTool("app_get_dashboard", { known_state_mtime_ns: knownStateMtimeNs });
           if (res && res.summary) renderDashboard(res);
         } catch (_) {
           if (!latestSnapshot) {
@@ -1102,7 +1149,7 @@
         const resp = await fetch("/api/tool", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: "app_get_dashboard", arguments: {} })
+          body: JSON.stringify({ name: "app_get_dashboard", arguments: { known_state_mtime_ns: knownStateMtimeNs } })
         });
         if (resp.ok) {
           const json = await resp.json();
@@ -1156,7 +1203,7 @@
   function scheduleDashboardPoll() {
     if (dashboardPollInFlight || !["mcp_app", "http"].includes(transportMode)) return;
     const pendingLogin = latestSnapshot?.slots?.some(slot => !slot.logged_in && slot.pending_auth_url);
-    const delay = getLiveWorkers(latestSnapshot).busy || pendingLogin ? 1500 : 5000;
+    const delay = asyncFolderPicking ? 600 : (getLiveWorkers(latestSnapshot).busy || pendingLogin ? 1500 : 5000);
     if (dashboardPollTimer !== null && dashboardPollDelay === delay) return;
     clearTimeout(dashboardPollTimer);
     dashboardPollDelay = delay;
@@ -1168,10 +1215,12 @@
     dashboardPollInFlight = true;
     const previous = latestSnapshot;
     try {
-      const snap = await callServerTool("app_get_dashboard", {});
+      const snap = await callServerTool("app_get_dashboard", { known_state_mtime_ns: knownStateMtimeNs });
       if (latestSnapshot === previous ||
           snap?.live_status?.server_time >= latestSnapshot?.live_status?.server_time) {
         renderDashboard(snap, { silent: true });
+      } else {
+        consumeFolderPickFromSnapshot(snap);
       }
     } catch (_) {
       // Keep the last successful snapshot visible while the next poll retries.
@@ -1238,6 +1287,14 @@
   }
 
   function renderSystemStatus(snap, live, connected) {
+    const verEl = document.getElementById("footerVersionText");
+    if (verEl && snap.server_meta?.version) verEl.textContent = "v" + snap.server_meta.version;
+    const isStale = Boolean(snap.server_meta?.stale_process);
+    document.getElementById("staleProcessBanner").hidden = !isStale;
+    if (isStale) {
+      document.getElementById("staleProcessText").textContent =
+        `⚠️ 后端代码已更新（当前 MCP 进程启动于 ${snap.server_meta.boot_time_str || "较早"}），请重载插件以使新服务端生效。`;
+    }
     const systemDot = document.getElementById("systemDot");
     systemDot.classList.toggle("online", connected && !live.busy);
     systemDot.classList.toggle("busy", live.busy);
@@ -1264,6 +1321,22 @@
     document.getElementById("kpiLife").textContent = fmtTokens(sum.lifetime_tokens);
   }
 
+  function fmtBalanceNum(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return "—";
+    return num.toLocaleString("en-US", {
+      useGrouping: false,
+      minimumFractionDigits: Number.isInteger(num) ? 0 : 2,
+      maximumFractionDigits: 4
+    });
+  }
+
+  function fmtBalanceTime(ts) {
+    return ts > 0
+      ? new Date(ts * 1000).toLocaleTimeString("en-GB", { hour12: false })
+      : "未查询";
+  }
+
   function renderSlots(slots) {
     const slotsEl = document.getElementById("slotsContainer");
     const slotSelect = document.getElementById("directSlotSelect");
@@ -1275,7 +1348,18 @@
       const opt = document.createElement("option");
       opt.value = s.slot_id;
       if (isApiSlot) {
-        opt.textContent = `${s.display_name} (${s.plan_type || "API"}${s.api_model ? " · " + s.api_model : ""})`;
+        let balanceSummary = {
+          unlimited: "无限额",
+          unsupported: "余额接口未开放",
+          error: s.balance_text || "查询失败"
+        }[s.balance_status] || "待刷新查询";
+        if (s.balance_status === "ok") {
+          const remVal = Number(s.balance_remaining ?? 0);
+          const totVal = s.balance_total != null ? Number(s.balance_total) : null;
+          const unit = s.balance_unit ? " " + s.balance_unit : "";
+          balanceSummary = `余额 ${fmtBalanceNum(remVal)}${totVal != null && totVal > 0 ? " / " + fmtBalanceNum(totVal) : ""}${unit}`;
+        }
+        opt.textContent = `${s.display_name} (${s.plan_type || "API"}${s.api_model ? " · " + s.api_model : ""} · ${balanceSummary}${s.logged_in && s.balance_low ? " · 余额偏低" : ""})`;
       } else {
         opt.textContent = s.logged_in
           ? `${s.display_name} (${s.weekly_remaining_pct}% 剩余)`
@@ -1304,19 +1388,52 @@
   function renderSlotCard(s) {
     const isLoggedIn = Boolean(s.logged_in);
     const isApiSlot = s.auth_mode === "openai_api" || s.auth_mode === "custom_api";
+    const isLow = Boolean(isApiSlot && isLoggedIn && s.balance_low);
     const rem = isLoggedIn ? Number(s.weekly_remaining_pct) || 0 : 0;
     const used = isLoggedIn ? Number(s.weekly_used_pct || 0) : 0;
-    const barWidth = isApiSlot && isLoggedIn ? 100 : Math.max(0, Math.min(100, rem));
+    let apiBarPct = 100;
+    let barCls = "";
     const titleSuffix = isLoggedIn && s.email ? ` (${esc(s.email)})` : "";
     let quotaLine;
     if (isApiSlot) {
+      let balancePart;
+      switch (s.balance_status) {
+        case "ok": {
+          const remVal = Number(s.balance_remaining ?? 0);
+          const totVal = s.balance_total != null ? Number(s.balance_total) : null;
+          const unit = s.balance_unit ? " " + esc(s.balance_unit) : "";
+          balancePart = totVal != null && totVal > 0
+            ? `余额 <strong>${fmtBalanceNum(remVal)}</strong> / ${fmtBalanceNum(totVal)}${unit}`
+            : `余额 <strong>${fmtBalanceNum(remVal)}</strong>${unit}`;
+          apiBarPct = totVal != null && totVal > 0
+            ? Math.max(0, Math.min(100, Math.round((remVal / totVal) * 1000) / 10))
+            : (remVal > 0 ? 100 : 0);
+          break;
+        }
+        case "unlimited":
+          balancePart = "额度 <strong>无限额</strong>";
+          break;
+        case "unsupported":
+          balancePart = "额度 <span>余额接口未开放</span>";
+          barCls = "muted";
+          break;
+        case "error":
+          balancePart = `额度 <span style="color:var(--amber);">${esc(s.balance_text || "查询失败")}</span>`;
+          barCls = "muted";
+          break;
+        default:
+          balancePart = "额度 <span>待刷新查询</span>";
+          barCls = "muted";
+      }
+      const checkedTimeStr = fmtBalanceTime(s.balance_updated_at || s.last_checked_at);
       const modelsCnt = (s.available_models || []).length;
-      quotaLine = `端点 <span class="code-chip">${esc(s.api_base_url || "https://api.openai.com/v1")}</span> · Key <span class="code-chip">${esc(s.api_key_masked || "未设置")}</span> · 可用模型 <strong>${modelsCnt}</strong> 个${isLoggedIn ? " · API 按量计费" : ""}${s.last_error ? ` · <span style="color:var(--red-text);">异常：${esc(s.last_error)}</span>` : ""}`;
+      quotaLine = `端点 <span class="code-chip">${esc(s.api_base_url || "https://api.openai.com/v1")}</span> · Key <span class="code-chip">${esc(s.api_key_masked || "未设置")}</span> · 可用模型 <strong>${modelsCnt}</strong> 个${isLoggedIn ? " · API 按量计费" : ""} · ${balancePart} · 查询于 ${esc(checkedTimeStr)}${s.last_error ? ` · <span style="color:var(--red-text);">异常：${esc(s.last_error)}</span>` : ""}`;
     } else {
       quotaLine = isLoggedIn
         ? `${esc(s.email || s.codex_home)} · 周配额剩余 <strong>${rem}%</strong> (已用 ${used}%) · 重置 ${esc(s.weekly_resets_at || "未知")}`
         : `尚未登录 ChatGPT / Codex 账号 · 目录 <span class="code-chip">${esc(s.codex_home)}</span>`;
     }
+    const barWidth = isApiSlot ? apiBarPct : Math.max(0, Math.min(100, rem));
     const sessTot = Number(s.session_in_tokens || 0) + Number(s.session_out_tokens || 0);
     const pendingUrl = (!isApiSlot && !isLoggedIn) ? (s.pending_auth_url || "") : "";
     const apiModelList = Array.from(new Set([s.api_model, ...(s.available_models || [])].filter(Boolean)));
@@ -1346,24 +1463,25 @@
     const status = isApiSlot ? (isLoggedIn ? "已接入" : "未配置") : (isLoggedIn ? "已登录" : "未登录");
 
     return `
-      <div class="slot-card" id="slot-${esc(s.slot_id)}" ${isApiSlot ? "" : `data-oauth-connected="${isLoggedIn}"`}>
+      <div class="slot-card${isLow ? " low-balance" : ""}" id="slot-${esc(s.slot_id)}" ${isApiSlot ? "" : `data-oauth-connected="${isLoggedIn}"`}>
         <div class="slot-top">
           <span class="slot-icon ${isApiSlot ? "api" : ""}"><svg class="icon" aria-hidden="true"><use href="#icon-${isApiSlot ? "api" : "user"}"/></svg></span>
           <span class="slot-name">${esc(s.display_name)}${titleSuffix}</span>
           <span class="pill">${esc(s.plan_type || (isApiSlot ? "API" : "OAuth"))}</span>
           ${s.is_default ? '<span class="pill">默认</span>' : ""}
           ${s.active_tasks > 0 ? `<span class="pill pill-amber">运行中 ${s.active_tasks}</span>` : ""}
+          ${isLow ? '<span class="pill pill-red">余额偏低</span>' : ""}
           <span class="slot-status"><span class="status-dot ${isLoggedIn ? "online" : ""}" aria-hidden="true"></span>${status}</span>
         </div>
         <div class="slot-quota-text">${quotaLine}</div>
-        <div class="progress-track" role="progressbar" aria-label="${isApiSlot ? "API 配置状态" : "周配额剩余"}" aria-valuenow="${barWidth}">
-          <div class="progress-fill" style="width:${barWidth}%"></div>
+        <div class="progress-track" role="progressbar" aria-label="${isApiSlot ? "API 余额剩余" : "周配额剩余"}" aria-valuenow="${barWidth}">
+          <div class="progress-fill${barCls ? " " + barCls : ""}${isLow ? " low" : ""}" style="width:${barWidth}%${isLow && apiBarPct === 0 ? ";min-width:3px" : ""}"></div>
         </div>
         <div class="slot-bottom">
           <div class="slot-btns">
             ${!s.is_default ? `<button data-slot-act="set_default" data-sid="${esc(s.slot_id)}">设为默认</button>` : ""}
             ${isApiSlot
-              ? `<button data-slot-act="refresh" data-sid="${esc(s.slot_id)}">测试连通</button>`
+              ? `<button data-slot-act="refresh" data-sid="${esc(s.slot_id)}">刷新 / 查余额</button>`
               : isLoggedIn
                 ? `<button data-slot-act="logout" data-sid="${esc(s.slot_id)}">退出登录</button>`
                 : `<button data-slot-act="login_link" data-sid="${esc(s.slot_id)}"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>复制登录链接</button>
@@ -1693,6 +1811,25 @@
     document.getElementById("reviewCustomWrap").style.display = ev.target.value === "__custom__" ? "block" : "none";
   });
 
+  document.getElementById("codexEnabledChk").addEventListener("change", async (ev) => {
+    const previous = !ev.target.checked;
+    ev.target.disabled = true;
+    try {
+      const next = ev.target.checked;
+      const snap = await callServerTool("app_update_settings", { settings: { codex_enabled: next } });
+      if (!snap?.summary || snap.operation?.ok === false) {
+        throw new Error(snap?.operation?.error || snap?.error || "未收到设置保存结果");
+      }
+      renderDashboard(snap, { syncControls: true });
+      showToast(next ? "已开启外部 Codex / API 蜂群引擎" : "已切换为纯 Antigravity 原生蜂群模式");
+    } catch (err) {
+      ev.target.checked = previous;
+      showToast("⚠️ 保存 Codex 引擎开关失败" + (err?.message ? "：" + err.message : ""));
+    } finally {
+      ev.target.disabled = false;
+    }
+  });
+
   function parseModelSelection(selectId, customInputId) {
     const val = document.getElementById(selectId).value;
     if (!val || val === "__auto__") return { isAuto: true, slotId: "", model: "" };
@@ -1724,10 +1861,8 @@
       review_slot_id: r.slotId,
       review_model: r.model || (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.review_model : ""),
       review_reasoning_effort: rEffort,
-      reasoning_effort: wEffort,
       service_tier: document.getElementById("serviceTierSelect").value,
       max_parallel_workers: maxPar,
-      codex_enabled: document.getElementById("codexEnabledChk").checked,
       require_state_doc: document.getElementById("requireStateDocChk").checked,
       allow_nested_subagents: document.getElementById("allowNestedChk").checked,
       inject_guardrails: document.getElementById("injectGuardrailsChk").checked
@@ -1751,7 +1886,6 @@
       let patch = {
         work_reasoning_effort: "auto",
         review_reasoning_effort: "auto",
-        reasoning_effort: "auto",
         max_parallel_workers: 0,
         allow_nested_subagents: false
       };
@@ -1760,7 +1894,6 @@
         patch = {
           work_reasoning_effort: "low",
           review_reasoning_effort: "medium",
-          reasoning_effort: "low",
           service_tier: "default",
           max_parallel_workers: 2,
           allow_nested_subagents: false
@@ -1770,7 +1903,6 @@
         patch = {
           work_reasoning_effort: "high",
           review_reasoning_effort: "high",
-          reasoning_effort: "high",
           service_tier: "fast",
           max_parallel_workers: 0,
           allow_nested_subagents: true
@@ -1810,6 +1942,7 @@
   const workspaceInputIds = ["globalWorkspaceInput", "stateWorkspaceInput", "directWorkspaceInput"];
   let lastRenderedWorkspacePath;
   let folderPicking = false;
+  let lastAutoInitedPath = "";
 
   function samePath(a, b) {
     if (!a || !b) return a === b;
@@ -1870,6 +2003,18 @@
       group("当前打开的工作区", openPaths) + group("最近管理过的项目", recentPaths);
   }
 
+  function renderNewWorkspaceBanner(snap, boundWs) {
+    const newly = Array.isArray(snap.newly_opened_workspaces)
+      ? snap.newly_opened_workspaces.filter(p => p && !samePath(p, boundWs)) : [];
+    const banner = document.getElementById("newWorkspaceBanner");
+    banner.hidden = !boundWs || !newly.length;
+    banner.dataset.targetWs = banner.hidden ? "" : newly[0];
+    if (!banner.hidden) {
+      const names = newly.map(p => p.split(/[\\/]/).filter(Boolean).pop() || p);
+      document.getElementById("newWorkspaceText").textContent = `IDE 新打开了 ${names.join("、")}，可在下拉框切换`;
+    }
+  }
+
   function renderLedger(snap, { forceInputSync = false } = {}) {
     const cfg = snap.settings || {};
     const ps = snap.project_state || {};
@@ -1881,6 +2026,8 @@
       lastRenderedWorkspacePath = boundWs;
     }
     renderWorkspaceChoices(snap, boundWs);
+    renderNewWorkspaceBanner(snap, boundWs);
+    if (!samePath(boundWs, lastAutoInitedPath) || ps.status === "ready") lastAutoInitedPath = "";
 
     const clearBtn = document.getElementById("clearWorkspaceBtn");
     if (clearBtn) clearBtn.disabled = !boundWs;
@@ -1896,13 +2043,13 @@
     } else if (ps.status === "template") {
       stBadge.className = "pill pill-amber";
       stBadge.textContent = "仅空白模板";
-      stMeta.textContent = "检测到未填充的空白模板，请点击下方『扫描代码库生成 / 完善 STATE.md』";
+      stMeta.textContent = "账本骨架等待补全项目目标、架构与进度";
       stPrev.textContent = ps.content || ps.preview || "";
     } else if (ps.status === "missing") {
       stBadge.className = "pill pill-amber";
       stBadge.textContent = "未建立账本";
-      stMeta.textContent = `目录内尚无 ${ps.state_doc_path || "docs/STATE.md"}，开工护栏将先拦截并引导建档`;
-      stPrev.textContent = "（尚无内容，点击『扫描代码库生成 / 完善 STATE.md』一键建档）";
+      stMeta.textContent = `目录内尚无 ${ps.state_doc_path || "docs/STATE.md"}`;
+      stPrev.textContent = "";
     } else if (ps.status === "invalid_workspace") {
       stBadge.className = "pill pill-red";
       stBadge.textContent = "目录不存在";
@@ -1988,32 +2135,72 @@
   }
 
   // ---------------- Workspace Binding & Project STATE.md Ledger Actions ----------------
-  async function bindWorkspacePath(ws, { quiet = false } = {}) {
-    if (!ws) {
-      if (!quiet) showToast("请先输入项目根目录路径");
-      return null;
-    }
-    let snap;
-    let error;
+  async function autoInitLedgerIfMissing(ws, ps) {
+    if (!ws || !["missing", "template"].includes(ps?.status) || samePath(ws, lastAutoInitedPath)) return;
+    lastAutoInitedPath = ws;
     try {
-      snap = await callServerTool("app_manage_state_doc", { action: "inspect", workspace_dir: ws });
-      if (snap?.operation?.ok) {
-        renderDashboard(snap, { syncLedger: true, silent: quiet });
-        if (!quiet) showToast("✓ 已绑定项目目录并同步账本状态：" + (snap.operation.status_label || ""));
-        return snap;
+      const initSnap = await callServerTool("app_manage_state_doc", { action: "scan_init", workspace_dir: ws });
+      renderDashboard(initSnap, { syncLedger: true });
+      if (initSnap?.operation?.ok === false) {
+        if (samePath(ws, lastAutoInitedPath)) lastAutoInitedPath = "";
+        return;
       }
-      error = snap?.operation?.error || "项目目录绑定失败，请检查目标项目路径";
+      await sendToGemini(
+        `请作为项目总指挥通读目标项目 \`${ws}\` 的核心源码与刚自动生成的 \`docs/STATE.md\` 骨架，补全项目的真实业务目标、核心架构、跨模块接口契约与当前进度并保存到 \`${ws}/docs/STATE.md\`（旧记录归入 <!-- ARCHIVE_START -->），完成后向我汇报账本摘要。`,
+        "✓ 检测到项目尚无有效账本，已自动生成骨架并通知 Gemini 通读代码补全"
+      );
     } catch (err) {
-      error = err.message;
+      if (samePath(ws, lastAutoInitedPath)) lastAutoInitedPath = "";
+      showToast("⚠️ 自动建档失败：" + err.message);
     }
-    if (!quiet) showToast("⚠️ " + error);
-    // The dispatch caller checks project_state for the outcome of this binding attempt.
-    return { ...snap, project_state: { ...snap?.operation, ok: false, error } };
   }
 
-  async function pickWorkspaceFolder() {
-    if (folderPicking) return "";
+  async function bindWorkspacePath(ws, { quiet = false, autoInit = true } = {}) {
+    ws = (ws || "").trim();
+    if (!ws) {
+      if (!quiet) showToast("请先输入项目根目录路径");
+      return { ok: false, error: "空路径" };
+    }
+    try {
+      const snap = await callServerTool("app_manage_state_doc", { action: "inspect", workspace_dir: ws });
+      const op = snap?.operation;
+      if (op?.status === "invalid_workspace" || op?.ok === false) {
+        for (const id of ["globalWorkspaceBadge", "stateStatusBadge"]) {
+          const badge = document.getElementById(id);
+          badge.className = "pill pill-red";
+          badge.textContent = "目录不存在";
+        }
+        document.getElementById("stateMetaStats").textContent = op.error || "项目目录不存在";
+        document.getElementById("statePreviewBox").textContent = "";
+        if (!quiet) showToast("⚠️ " + (op.error || "目录不存在"));
+        return { ok: false, invalid: true, snap };
+      }
+      if (!op?.ok) throw new Error("项目目录绑定失败，请检查目标项目路径");
+      renderDashboard(snap, { syncLedger: true, silent: quiet });
+      if (!quiet) showToast("✓ 已绑定项目目录并同步账本状态：" + (op.status_label || ""));
+      ws = op.workspace_dir || ws;
+      if (autoInit) await autoInitLedgerIfMissing(ws, snap.project_state);
+      return { ok: true, ws, snap };
+    } catch (err) {
+      if (!quiet) showToast("⚠️ " + err.message);
+      return { ok: false, error: err.message };
+    }
+  }
+
+  function consumeFolderPickFromSnapshot(snap) {
+    const fp = snap?.folder_pick;
+    if (fp && fp.picking === false && fp.done && pendingFolderPickWaiters.length) {
+      asyncFolderPicking = false;
+      for (const waiter of pendingFolderPickWaiters.splice(0)) {
+        waiter.resolve({ snap, result: fp.result || {} });
+      }
+    }
+  }
+
+  async function pickWorkspaceFolder({ autoInit = true } = {}) {
+    if (folderPicking) return null;
     folderPicking = true;
+    asyncFolderPicking = true;
     const buttons = ["pickWorkspaceBtn", "tabPickWorkspaceBtn"]
       .map(id => document.getElementById(id))
       .filter(Boolean)
@@ -2022,25 +2209,70 @@
       btn.disabled = true;
       btn.textContent = "选择中...";
     }
+    // A poll or the start response itself can carry the one-shot completion.
+    const completion = new Promise(resolve => pendingFolderPickWaiters.push({ resolve }));
+    let timeout;
     try {
-      const snap = await callServerTool("app_manage_state_doc", {
-        action: "pick_folder",
+      const startSnap = await callServerTool("app_manage_state_doc", {
+        action: "pick_folder_async",
         workspace_dir: getActiveWorkspacePath()
-      }, 180000);
-      const op = snap?.operation;
-      const selected = op?.ok && op.selected;
-      renderDashboard(snap, { syncLedger: Boolean(selected) });
-      return selected ? (snap.settings?.active_workspace_dir || op.workspace_dir) : "";
+      });
+      if (!startSnap?.operation || startSnap.operation.ok === false) {
+        showToast("⚠️ " + (startSnap?.operation?.error || "无法启动文件夹选择"));
+        return { cancelled: false, ws: "" };
+      }
+      consumeFolderPickFromSnapshot(startSnap);
+      scheduleDashboardPoll();
+      timeout = setTimeout(() => {
+        for (const waiter of pendingFolderPickWaiters.splice(0)) {
+          waiter.resolve({ result: { error: "选择文件夹超时" } });
+        }
+      }, 185000);
+      const { snap, result } = await completion;
+      if (result.cancelled) {
+        showToast("已取消");
+        return { cancelled: true, ws: "" };
+      }
+      if (result.selected && result.workspace_dir && result.ok !== false) {
+        renderDashboard(snap, { syncLedger: true });
+        if (autoInit) await autoInitLedgerIfMissing(result.workspace_dir, snap.project_state);
+        return { cancelled: false, ws: result.workspace_dir, snap };
+      }
+      showToast("⚠️ " + (result.error || "选择文件夹失败"));
+      return { cancelled: false, ws: "" };
     } catch (err) {
       showToast("⚠️ 选择文件夹失败：" + err.message);
-      return "";
+      return { cancelled: false, ws: "" };
     } finally {
+      clearTimeout(timeout);
+      pendingFolderPickWaiters.length = 0;
+      asyncFolderPicking = false;
       folderPicking = false;
+      scheduleDashboardPoll();
       for (const { btn, content } of buttons) {
         btn.disabled = false;
         btn.innerHTML = content;
       }
     }
+  }
+
+  async function ensureWorkspaceForAction() {
+    const inputWs = getActiveWorkspacePath();
+    const boundWs = latestSnapshot?.settings?.active_workspace_dir || "";
+    if (!inputWs && !boundWs) {
+      const picked = await pickWorkspaceFolder({ autoInit: false });
+      if (!picked || picked.cancelled || !picked.ws) return null;
+      return { ws: picked.ws, cfg: (picked.snap || latestSnapshot)?.settings || {} };
+    }
+    if (inputWs && !samePath(inputWs, boundWs)) {
+      const res = await bindWorkspacePath(inputWs, { quiet: true, autoInit: false });
+      if (!res?.ok) {
+        showToast("⚠️ " + (res?.snap?.operation?.error || res?.error || "项目目录绑定失败"));
+        return null;
+      }
+      return { ws: res.ws, cfg: (res.snap || latestSnapshot)?.settings || {} };
+    }
+    return { ws: boundWs || inputWs, cfg: latestSnapshot?.settings || {} };
   }
 
   async function clearWorkspaceBinding() {
@@ -2053,12 +2285,25 @@
   }
 
   for (const id of ["pickWorkspaceBtn", "tabPickWorkspaceBtn"]) {
-    document.getElementById(id)?.addEventListener("click", pickWorkspaceFolder);
+    document.getElementById(id)?.addEventListener("click", () => pickWorkspaceFolder());
   }
   for (const id of ["bindWorkspaceBtn", "inspectStateBtn"]) {
     document.getElementById(id)?.addEventListener("click", () => bindWorkspacePath(getActiveWorkspacePath()));
   }
   document.getElementById("clearWorkspaceBtn")?.addEventListener("click", clearWorkspaceBinding);
+  document.getElementById("switchNewWorkspaceBtn").addEventListener("click", () => {
+    const banner = document.getElementById("newWorkspaceBanner");
+    if (banner.dataset.targetWs) return bindWorkspacePath(banner.dataset.targetWs);
+  });
+  document.getElementById("dismissNewWorkspaceBtn").addEventListener("click", async () => {
+    try {
+      const snap = await callServerTool("app_manage_state_doc", { action: "dismiss_new_ws" });
+      renderDashboard(snap, { silent: true });
+      if (snap?.operation?.ok === false) showToast("⚠️ " + (snap.operation.error || "关闭提示失败"));
+    } catch (err) {
+      showToast("⚠️ " + err.message);
+    }
+  });
   document.getElementById("jumpToLedgerBtn")?.addEventListener("click", () => {
     switchMainTab("tab-monitor");
     const box = document.getElementById("statePreviewBox");
@@ -2097,15 +2342,16 @@
     const btn = document.getElementById("scanAndInitStateBtn");
     btn.disabled = true;
     try {
-      const ws = getActiveWorkspacePath() || await pickWorkspaceFolder();
-      if (!ws) return;
+      const ready = await ensureWorkspaceForAction();
+      if (!ready) return;
+      const ws = ready.ws;
       btn.textContent = "扫描中...";
       const snap = await callServerTool("app_manage_state_doc", { action: "scan_init", workspace_dir: ws });
       renderDashboard(snap, { syncLedger: Boolean(snap?.operation?.ok) });
       if (snap && snap.operation && snap.operation.ok) {
         const promptText =
-          `请作为项目总指挥，先完整通读项目目录 \`${ws}\` 的核心源码与刚生成的 \`docs/STATE.md\` 骨架，` +
-          `把项目的真实业务目标、核心架构、已锁死的跨模块接口契约（路由/数据结构/错误码）以及当前进度补全并保存到 \`docs/STATE.md\`（旧记录统一放进 <!-- ARCHIVE_START --> 归档区）。` +
+          `请作为项目总指挥，先读取 \`${ws}/docs/STATE.md\` 的账本骨架，再完整通读项目目录 \`${ws}\` 的核心源码，` +
+          `把项目的真实业务目标、核心架构、已锁死的跨模块接口契约（路由/数据结构/错误码）以及当前进度补全并保存回该账本（旧记录统一放进 <!-- ARCHIVE_START --> 归档区）。` +
           `完成建档后先向我汇报文档摘要，等待我确认后再开工。`;
         await sendToGemini(promptText, "✓ 已扫描生成账本骨架，并通知左侧 Gemini 通读代码补全契约");
       }
@@ -2118,10 +2364,9 @@
   });
 
   document.getElementById("resumeByStateBtn").addEventListener("click", async () => {
-    const ws = getActiveWorkspacePath();
-    const readInstruction = ws
-      ? `请直接读取项目 \`${ws}\` 中的 \`docs/STATE.md\` 活跃区。`
-      : "请先等待我提供目标项目的文件夹路径。收到后调用 `sync_project_workspace` 同步控制台，并读取该项目的 `docs/STATE.md` 活跃区。";
+    const ready = await ensureWorkspaceForAction();
+    if (!ready) return;
+    const readInstruction = `请先读取目标项目 \`${ready.ws}\` 的账本 \`${ready.ws}/docs/STATE.md\` 活跃区。`;
     const promptText =
       `【仅凭账本无缝续接】${readInstruction}` +
       `请仅凭账本活跃区，用 3 句话确认当前项目进度与锁死契约，然后告诉我下一步计划，等我拍板或直接按三档路由推进下一个里程碑。`;
@@ -2184,13 +2429,14 @@
   let lastLedgerSyncKey = "";
 
   function renderDashboard(snap, { syncControls = false, syncLedger = false, silent = false } = {}) {
+    if (typeof consumeFolderPickFromSnapshot === "function") consumeFolderPickFromSnapshot(snap);
     if (!snap || !snap.summary) return;
     const operation = snap.operation;
     if (snap.live_status?.server_time < latestSnapshot?.live_status?.server_time) {
       if (!syncControls && !syncLedger) return;
       snap = latestSnapshot;
     }
-    latestSnapshot = snap;
+    latestSnapshot = hydrateSnapshotStateDoc(snap);
     const sum = snap.summary;
     const cfg = snap.settings || {};
     const codexOn = cfg.codex_enabled !== false;
@@ -2215,16 +2461,18 @@
     const ledgerSyncKey = [
       boundWs,
       JSON.stringify(snap.ide_workspaces || []),
+      JSON.stringify(snap.newly_opened_workspaces || []),
       JSON.stringify(cfg.recent_workspaces || []),
       snap.project_state?.status,
-      snap.project_state?.updated_at
+      snap.project_state?.updated_at,
+      snap.project_state?.mtime_ns
     ].join("\0");
     const wsKeyChanged = ledgerSyncKey !== lastLedgerSyncKey;
     lastLedgerSyncKey = ledgerSyncKey;
     const projName = (snap.project_state && snap.project_state.project_name) || (boundWs ? boundWs.split(/[\\/]/).filter(Boolean).pop() : "");
     document.getElementById("letGeminiDispatchBtn").title = projName
       ? `目标项目：${projName} · 让 Gemini 调度${codexOn ? " GPT " : "原生"}蜂群`
-      : `未绑定项目 · 让 Gemini 调度${codexOn ? " GPT " : "原生"}蜂群（收到路径后自动读账本）`;
+      : `选择项目文件夹后，让 Gemini 调度${codexOn ? " GPT " : "原生"}蜂群`;
 
     const connectionSummary = connected
       ? `${codexOn ? `槽位 ${sum.connected_slots}/${sum.total_slots} 已接入` : "纯 Antigravity 原生模式"} · ${snap.codex_installed ? "CLI 就绪" : "未检测到 CLI"} · 活跃任务 ${sum.active_tasks}`
@@ -2315,32 +2563,20 @@
     if (btn.disabled) return;
     btn.disabled = true;
     try {
-      let cfg = latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings : {};
-      let ws = typeof getActiveWorkspacePath === "function" ? getActiveWorkspacePath() : (cfg.active_workspace_dir || "");
-      if (ws && ws !== (cfg.active_workspace_dir || "") && typeof bindWorkspacePath === "function") {
-        const synced = await bindWorkspacePath(ws, { quiet: true });
-        if (synced && synced.settings) cfg = synced.settings;
-        if (synced?.project_state?.ok === false) {
-          showToast("⚠️ " + (synced.project_state.error || "项目目录绑定失败，请检查目标项目路径"));
-          return;
-        }
-        if (synced?.settings?.active_workspace_dir) ws = synced.settings.active_workspace_dir;
-      }
+      const ready = await ensureWorkspaceForAction();
+      if (!ready) return;
+      const { ws, cfg } = ready;
       const codexOn = cfg.codex_enabled !== false;
       const revIsGemini = cfg.review_slot_id === "antigravity";
       const iqcPart = revIsGemini
         ? "完工后唤醒内置只读 iqc-auditor（Gemini 原生）巡检"
-        : "完工后按控制台终审配置执行独立只读 IQC 巡检";
-      let promptText;
-      if (ws) {
-        promptText = codexOn
-          ? `请作为总指挥对接目标项目 \`${ws}\`：先读取该项目的 \`docs/STATE.md\`（若无或仅为空白模板，请先扫描核心源码初始化并补全账本），再把接下来的工作按互不重叠的 \`owned_paths\` 拆单，经 \`gpt-prompt-architect\` 规范转译后调用 \`dispatch_swarm_tasks\` 派发给 GPT 蜂群并行施工；${iqcPart}，通过后更新 \`docs/STATE.md\` 并将旧记录归档向我汇报。`
-          : `当前已关闭外部 Codex 开关（纯原生蜂群模式）。请作为总指挥对接目标项目 \`${ws}\`：先读取该项目的 \`docs/STATE.md\`（若无则先扫描代码初始化），按互不重叠的 \`owned_paths\` 申请文件领地锁并委派内置 \`native-worker\` 子代理并行施工；${iqcPart}，通过后更新 \`docs/STATE.md\` 向我汇报。`;
-      } else {
-        const modeDesc = codexOn ? "混合 GPT 蜂群（dispatch_swarm_tasks）" : "纯原生蜂群（native-worker + 领地锁）";
-        promptText = `请作为总指挥进入蜂群调度待命状态（当前引擎：${modeDesc}，${iqcPart}）。请先等待我提供目标项目的文件夹位置；收到路径后，请你立即调用 \`sync_project_workspace\` 同步控制台并自动读取该项目的 \`docs/STATE.md\`（若无则先扫描代码初始化建档），再按蜂群流程拆单施工并验收汇报。`;
-      }
-      await sendToGemini(promptText, ws ? "✓ 已将目标项目调度指令发送至左侧 Gemini 会话" : "✓ 已发送待命指令，可在顶部『选择文件夹』或直接回复项目路径");
+        : "完工后调用 `codex_review_changes` 执行独立只读 IQC 巡检";
+      const dispatch = codexOn
+        ? "经 `gpt-prompt-architect` 转译后调用 `dispatch_swarm_tasks`，派发给 GPT 蜂群并行施工"
+        : "调用 `manage_territory_lock` 申请领地，委派内置 `native-worker` 并行施工，完工后校验并释放领地";
+      const promptText = `请作为总指挥对接目标项目 \`${ws}\`，先读取 \`${ws}/docs/STATE.md\`。若账本缺失或仅为空白模板，请先扫描核心源码并补全账本。` +
+        `按互不重叠的 \`owned_paths\` 拆单，${dispatch}。${iqcPart}，通过后更新该账本、归档旧记录并向我汇报。`;
+      await sendToGemini(promptText, "✓ 已将目标项目调度指令发送至左侧 Gemini 会话");
     } finally {
       btn.disabled = false;
     }

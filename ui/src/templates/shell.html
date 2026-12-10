@@ -39,6 +39,9 @@
     </div>
   </header>
 
+  <div id="staleProcessBanner" class="notice-banner notice-amber" role="status" hidden><span id="staleProcessText">后端代码已更新，请在插件面板重载本插件以使新服务端逻辑生效。</span></div>
+  <div id="newWorkspaceBanner" class="notice-banner notice-blue" role="status" hidden><span id="newWorkspaceText" class="truncate"></span><div class="notice-actions"><button id="switchNewWorkspaceBtn" type="button" class="btn-primary btn-sm">立即切换</button><button id="dismissNewWorkspaceBtn" type="button" class="btn-sm">知道了</button></div></div>
+
   <section id="workspaceBar" class="workspace-bar" aria-label="目标项目与状态账本">
     <div class="workspace-bar-head">
       <div class="workspace-bar-title">
@@ -410,7 +413,7 @@
   <footer class="system-footer">
     <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
     <span class="footer-divider" aria-hidden="true">|</span>
-    <span>v1.3.1</span>
+    <span id="footerVersionText">v{{PLUGIN_VERSION}}</span>
     <span class="footer-divider" aria-hidden="true">|</span>
     <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
   </footer>

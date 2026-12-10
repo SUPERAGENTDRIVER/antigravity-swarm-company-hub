@@ -1,6 +1,7 @@
 """Assemble the self-contained console from its HTML, CSS, and JS sources."""
 
 import argparse
+import json
 from pathlib import Path
 import subprocess
 
@@ -34,6 +35,9 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
+        plugin_version = json.loads((UI_DIR.parent / "plugin.json").read_text(encoding="utf-8-sig"))["version"]
+        if not isinstance(plugin_version, str) or not plugin_version.strip():
+            parser.exit(1, "Build failed: plugin.json version must be a non-empty string.\n")
         shell = (SRC_DIR / "templates/shell.html").read_text(encoding="utf-8-sig")
         if shell.count(CSS_MARKER) != 1 or shell.count(JS_MARKER) != 1:
             parser.exit(1, "Build failed: shell.html must contain each inline marker once.\n")
@@ -45,6 +49,7 @@ def main() -> None:
         if not css_sep or not js_sep:
             parser.exit(1, "Build failed: CSS marker must appear before JS marker in shell.html.\n")
         html = f"{before_css}{css}{between}{js}{after_js}"
+        html = html.replace("{{PLUGIN_VERSION}}", plugin_version)
 
         check_result = "JavaScript syntax check skipped (--no-check)."
         if args.check:

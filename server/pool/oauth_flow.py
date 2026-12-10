@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .codex_cli import discover_codex_binary, _kill_process_tree
+from .codex_cli import _CodexAppServer, discover_codex_binary, _kill_process_tree
 
 
 class OAuthFlowMixin:
@@ -42,98 +41,37 @@ class OAuthFlowMixin:
 
         Path(slot.codex_home).mkdir(parents=True, exist_ok=True)
         try:
-            proc = subprocess.Popen(
-                [codex_bin, "app-server"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=self._slot_env(slot),
-            )
+            session = _CodexAppServer(codex_bin, self._slot_env(slot))
         except Exception as exc:
             return {"ok": False, "error": f"无法启动 codex app-server: {exc}"}
 
-        responses: Dict[int, Any] = {}
-        done_event = threading.Event()
-        completed_state: Dict[str, Any] = {}
+        proc = session.proc
+        completed = False
 
-        def _send(obj: Dict[str, Any]) -> None:
-            if proc.stdin and proc.poll() is None:
-                proc.stdin.write(json.dumps(obj) + "\n")
-                proc.stdin.flush()
-
-        def _reader() -> None:
-            assert proc.stdout is not None
+        def _on_notification(msg: Dict[str, Any]) -> bool:
+            nonlocal completed
+            if msg.get("method") != "account/login/completed":
+                return False
+            with self._mutex:
+                completed = True
+                cur = self._pending_logins.get(slot_id)
+                if cur and cur.get("proc") is proc:
+                    self._pending_logins.pop(slot_id, None)
+            _kill_process_tree(proc)
             try:
-                for raw_line in proc.stdout:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        msg = json.loads(line)
-                    except Exception:
-                        continue
-                    if not isinstance(msg, dict):
-                        continue
-                    if "id" in msg and msg["id"] is not None:
-                        try:
-                            responses[int(msg["id"])] = msg
-                        except Exception:
-                            pass
-                    method = msg.get("method")
-                    if method == "account/login/completed":
-                        completed_state["params"] = msg.get("params") or {}
-                        done_event.set()
-                        break
+                self.refresh_slot(slot_id)
             except Exception:
                 pass
-            finally:
-                # If login finished, clean up and refresh slot automatically
-                if done_event.is_set():
-                    with self._mutex:
-                        cur = self._pending_logins.get(slot_id)
-                        if cur and cur.get("proc") is proc:
-                            self._pending_logins.pop(slot_id, None)
-                    _kill_process_tree(proc)
-                    try:
-                        self.refresh_slot(slot_id)
-                    except Exception:
-                        pass
-
-        reader_thread = threading.Thread(target=_reader, daemon=True)
-        reader_thread.start()
+            return True
 
         try:
-            _send(
-                {
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "clientInfo": {"name": "swarm-company-hub", "version": "1.2.0"},
-                        "capabilities": {},
-                    },
-                }
-            )
-            deadline = time.time() + 6.0
-            while 1 not in responses and time.time() < deadline:
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.05)
-
-            if 1 not in responses:
+            if not session.initialize(timeout=6.0, on_notification=_on_notification):
                 _kill_process_tree(proc)
                 return {"ok": False, "error": "codex app-server 初始化超时"}
 
-            _send({"method": "initialized", "params": {}})
-            _send({"id": 2, "method": "account/login/start", "params": {"type": "chatgpt"}})
-
-            deadline2 = time.time() + 8.0
-            while 2 not in responses and time.time() < deadline2:
-                if proc.poll() is not None:
-                    break
-                time.sleep(0.05)
-
-            resp2 = responses.get(2)
+            session.send({"id": 2, "method": "account/login/start", "params": {"type": "chatgpt"}})
+            session.wait_for(2, timeout=8.0)
+            resp2 = session.responses.get(2)
             if not isinstance(resp2, dict):
                 _kill_process_tree(proc)
                 return {"ok": False, "error": "获取 OAuth 登录链接超时，请重试"}
@@ -151,12 +89,13 @@ class OAuthFlowMixin:
 
             created_ts = time.time()
             with self._mutex:
-                self._pending_logins[slot_id] = {
-                    "proc": proc,
-                    "auth_url": auth_url,
-                    "login_id": login_id,
-                    "created_at": created_ts,
-                }
+                if not completed:
+                    self._pending_logins[slot_id] = {
+                        "proc": proc,
+                        "auth_url": auth_url,
+                        "login_id": login_id,
+                        "created_at": created_ts,
+                    }
 
             # Auto-expire after 10 minutes so no orphaned listener remains
             def _auto_expire() -> None:

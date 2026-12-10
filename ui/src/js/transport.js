@@ -3,6 +3,10 @@
   let rpcSeq = 1;
   const pendingRpc = new Map();
   let latestSnapshot = null;
+  let knownStateMtimeNs = 0;
+  let cachedStateDoc = { workspace_dir: "", mtime_ns: 0, content: "", preview: "" };
+  let pendingFolderPickWaiters = [];
+  let asyncFolderPicking = false;
   let fetchedApiModelsCache = [];
   let dashboardControlsReady = false;
   let editedBeforeFirstSync = false;
@@ -13,6 +17,26 @@
   }
   document.addEventListener("input", trackEarlyEdit);
   document.addEventListener("change", trackEarlyEdit);
+
+  function hydrateSnapshotStateDoc(snap) {
+    if (!snap || !snap.project_state) return snap;
+    const ps = snap.project_state;
+    if (ps.unchanged && ps.mtime_ns > 0 && ps.mtime_ns === cachedStateDoc.mtime_ns &&
+        ps.workspace_dir === cachedStateDoc.workspace_dir) {
+      ps.content = cachedStateDoc.content;
+      ps.preview = cachedStateDoc.preview;
+    } else if (ps.exists && ps.mtime_ns > 0) {
+      knownStateMtimeNs = ps.mtime_ns;
+      cachedStateDoc = {
+        workspace_dir: ps.workspace_dir || "", mtime_ns: ps.mtime_ns,
+        content: ps.content || "", preview: ps.preview || ""
+      };
+    } else if (!ps.exists) {
+      knownStateMtimeNs = 0;
+      cachedStateDoc = { workspace_dir: "", mtime_ns: 0, content: "", preview: "" };
+    }
+    return snap;
+  }
 
   function makeEmptyState(reason) {
     return {
@@ -51,6 +75,8 @@
       locks: [],
       tasks: [],
       ide_workspaces: [],
+      newly_opened_workspaces: [],
+      server_meta: { version: "{{PLUGIN_VERSION}}", stale_process: false },
       operation: reason ? { ok: false, error: reason } : undefined
     };
   }
@@ -144,13 +170,13 @@
       try {
         await sendPostMessageRpc("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "gpt-swarm-console", version: "1.3.1" },
+          appInfo: { name: "gpt-swarm-console", version: "{{PLUGIN_VERSION}}" },
           appCapabilities: { availableDisplayModes: ["inline"] }
         }, 5000);
         window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
         transportMode = "mcp_app";
         try {
-          const res = await callServerTool("app_get_dashboard", {});
+          const res = await callServerTool("app_get_dashboard", { known_state_mtime_ns: knownStateMtimeNs });
           if (res && res.summary) renderDashboard(res);
         } catch (_) {
           if (!latestSnapshot) {
@@ -171,7 +197,7 @@
         const resp = await fetch("/api/tool", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: "app_get_dashboard", arguments: {} })
+          body: JSON.stringify({ name: "app_get_dashboard", arguments: { known_state_mtime_ns: knownStateMtimeNs } })
         });
         if (resp.ok) {
           const json = await resp.json();
