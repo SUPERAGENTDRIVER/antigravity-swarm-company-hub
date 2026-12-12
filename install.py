@@ -8,6 +8,7 @@ Usage:
   python install.py --disable-codex     # 安装并将初始模式设为『关闭外部 Codex（纯原生蜂群）』
   python install.py --init-state ./app  # 在指定项目目录初始化 docs/STATE.md 状态主账本
   python install.py --preview           # 在本地浏览器 http://127.0.0.1:8765 打开独立控制台
+  python install.py --preview --lan --read-only-lan  # 允许局域网副屏 / iPad 只读监工
 """
 
 from __future__ import annotations
@@ -148,7 +149,12 @@ def main() -> None:
     parser.add_argument("--init-state", type=str, default="", help="在指定项目目录生成 docs/STATE.md 初始账本")
     parser.add_argument("--preview", action="store_true", help="启动本地浏览器独立控制台 http://127.0.0.1:8765")
     parser.add_argument("--port", type=int, default=8765, help="独立控制台端口（默认 8765）")
+    parser.add_argument("--lan", action="store_true", help="独立预览模式下监听 0.0.0.0，允许同局域网副屏 / iPad 访问")
+    parser.add_argument("--read-only-lan", action="store_true", help="与 --lan 联用，局域网远端客户端仅允许只读监工（写操作返回 403）")
     args = parser.parse_args()
+    if args.preview and not (1 <= args.port <= 65535):
+        print("--port 端口必须为 1 到 65535 之间的整数", file=sys.stderr)
+        sys.exit(2)
 
     if args.init_state:
         init_project_state(args.init_state)
@@ -156,7 +162,14 @@ def main() -> None:
 
     if args.preview:
         server_py = HERE / "server" / "mcp_server.py"
-        os.execv(sys.executable, [sys.executable, str(server_py), "--standalone-http", str(args.port)])
+        command = [sys.executable, str(server_py), "--standalone-http", str(args.port)]
+        if args.lan:
+            command.append("--lan")
+        if args.read_only_lan:
+            command.append("--read-only-lan")
+        if os.name == "nt":
+            raise SystemExit(subprocess.run(command, check=False).returncode)
+        os.execv(sys.executable, command)
         return
 
     ensure_initial_mode(codex_enabled=not args.disable_codex)

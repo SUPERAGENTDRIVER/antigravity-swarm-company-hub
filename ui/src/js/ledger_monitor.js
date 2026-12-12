@@ -127,7 +127,145 @@
     }
   }
 
+  const updatingDecisions = new Set();
+
+  function renderPendingDecision(d, compact = false) {
+    const id = esc(d.decision_id);
+    const disabled = updatingDecisions.has(d.decision_id) ? " disabled" : "";
+    const buttons = d.options.map(option => `
+      <button type="button" class="btn-sm${option === d.recommended ? " btn-primary" : ""}"
+        data-dec-id="${id}" data-choice="${esc(option)}" data-write-action${disabled}>${esc(option)}</button>`).join("");
+    return `<div class="decision-card">
+      <strong>${esc(d.question)}</strong>
+      ${compact ? "" : `<time class="card-meta">${esc(d.created_at)}</time>`}
+      <div class="decision-opts">${buttons}
+        <button type="button" class="btn-sm" data-dec-dismiss="${id}" data-write-action${disabled}>忽略</button>
+      </div>
+    </div>`;
+  }
+
+  function renderDecisions(snap) {
+    const decisions = Array.isArray(snap?.tribody?.decisions) ? snap.tribody.decisions : [];
+    const pending = decisions.filter(d => d.status === "pending");
+    const count = document.getElementById("decisionsPendingCount");
+    if (count) {
+      count.textContent = `${pending.length} 项待定`;
+      count.className = pending.length ? "pill pill-amber" : "pill";
+    }
+    const list = document.getElementById("decisionsList");
+    if (list) {
+      const resolved = decisions.filter(d => d.status === "resolved").map(d => `
+        <div class="decision-card">
+          <strong>${esc(d.question)}</strong> <span>✓ 已拍板：${esc(d.chosen)}</span>
+          <button type="button" class="btn-sm" data-dec-notify data-question="${esc(d.question)}"
+            data-choice="${esc(d.chosen)}" data-write-action>通知 Gemini 按此执行</button>
+        </div>`);
+      list.innerHTML = [...pending.map(d => renderPendingDecision(d)), ...resolved].join("") ||
+        "暂无待拍板事项；遇到关键分叉时可在此记录选项并一键拍板";
+    }
+    const popover = document.getElementById("triPopoverDecisions");
+    if (popover) {
+      popover.innerHTML = pending.slice(0, 2).map(d => renderPendingDecision(d, true)).join("") || "无待拍板事项";
+    }
+  }
+
+  async function saveDecision(args) {
+    const snap = await callServerTool("app_manage_tribody", args);
+    if (!snap?.operation?.ok) throw new Error(snap?.operation?.error || "更新待拍板事项失败");
+    renderDashboard(snap, { silent: true });
+  }
+
+  async function handleDecisionClick(event) {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    const { decNotify, question, choice, decId, decDismiss } = button.dataset;
+    if (decNotify !== undefined) {
+      await sendToGemini(`关于「${question}」，已拍板选择「${choice}」，请按此执行。`);
+      return;
+    }
+    const id = decId || decDismiss;
+    if (!id || updatingDecisions.has(id)) return;
+    updatingDecisions.add(id);
+    try {
+      await saveDecision(decDismiss
+        ? { action: "dismiss_decision", decision_id: id }
+        : { action: "resolve_decision", decision_id: id, chosen: choice });
+      showToast(decDismiss ? "已忽略该事项" : `已拍板：${choice}`);
+    } catch (error) {
+      showToast("⚠️ " + error.message);
+    } finally {
+      updatingDecisions.delete(id);
+      if (latestSnapshot) renderDecisions(latestSnapshot);
+    }
+  }
+
+  for (const id of ["decisionsList", "triPopoverDecisions"]) {
+    document.getElementById(id)?.addEventListener("click", handleDecisionClick);
+  }
+  const decisionDialog = document.getElementById("decisionDialog");
+  document.getElementById("newDecisionBtn")?.addEventListener("click", () => decisionDialog.showModal());
+  const decisionSubmit = document.getElementById("decSubmitBtn");
+  async function submitDecision(event) {
+    event.preventDefault();
+    if (decisionSubmit.disabled) return;
+    const question = document.getElementById("decQuestionInput").value.trim();
+    const options = document.getElementById("decOptionsInput").value.split(/[,，\r\n]/).map(s => s.trim()).filter(Boolean);
+    const recommended = document.getElementById("decRecInput").value.trim();
+    if (!question || options.length < 1 || options.length > 6) {
+      showToast("请填写问题，并输入 1 至 6 个备选项");
+      return;
+    }
+    decisionSubmit.disabled = true;
+    try {
+      await saveDecision({ action: "create_decision", question, options, recommended });
+      decisionDialog.close();
+      decisionSubmit.form.reset();
+      showToast("已创建待拍板事项");
+    } catch (error) {
+      showToast("⚠️ " + error.message);
+    } finally {
+      decisionSubmit.disabled = false;
+    }
+  }
+  decisionSubmit?.addEventListener("click", submitDecision);
+  decisionSubmit?.form?.addEventListener("submit", submitDecision);
+
+  function renderTaskStageCharge(t) {
+    const stages = ["接单", "施工", "审计", "完工"];
+    let active = -1;
+    if (t.status === "completed") active = stages.length;
+    else if (t.status === "queued") active = 0;
+    else if (["failed", "cancelled", "boundary_violation"].includes(t.status)) active = 2;
+    else if (["running", "native_delegated"].includes(t.status)) active = t.mode === "review" ? 2 : 1;
+    const label = stages[active] || (active === stages.length ? "已完工" : "未知");
+    return `<div class="stage-charge" role="img" aria-label="任务阶段：${label}" title="阶段：接单 / 施工 / 审计 / 完工">
+      ${stages.map((_, i) => `<span class="${i < active ? "done" : i === active ? "active" : ""}"></span>`).join("")}
+    </div>`;
+  }
+
+  let highlightedTaskId = null;
+  let highlightTimer;
+  function focusTaskCard(taskId) {
+    if (typeof switchMainTab === "function") switchMainTab("tab-monitor");
+    const cards = document.querySelectorAll("#tasksFeedContainer [data-task-id]");
+    const card = Array.from(cards).find(el => el.dataset.taskId === taskId);
+    clearTimeout(highlightTimer);
+    for (const el of cards) {
+      if (el.dataset.taskId === highlightedTaskId) el.style.removeProperty("border-color");
+    }
+    highlightedTaskId = card ? taskId : null;
+    (card || document.getElementById("taskQueueCard"))?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (card) {
+      card.style.borderColor = "var(--hub)";
+      highlightTimer = setTimeout(() => {
+        document.querySelector(`#tasksFeedContainer #queue-${CSS.escape(taskId)}`)?.style.removeProperty("border-color");
+        highlightedTaskId = null;
+      }, 1800);
+    }
+  }
+
   function renderMonitor(snap) {
+    renderDecisions(snap);
     // Render Locks Table
     const locksBody = document.getElementById("locksTableBody");
     const locks = snap.locks || [];
@@ -150,25 +288,36 @@
     // Render Tasks Feed
     const feedEl = document.getElementById("tasksFeedContainer");
     const tasks = snap.tasks || [];
+    const popover = document.getElementById("triPopoverTasks");
+    if (popover) {
+      popover.innerHTML = getLiveWorkers(snap).workers.map(worker => {
+        const t = { ...worker, status: "running" };
+        return `<div><strong>${esc(t.title)}</strong>
+          <span class="card-meta">${esc(t.model)} · ${formatElapsed(t)}</span>
+          ${renderTaskStageCharge(t)}</div>`;
+      }).join("") || "当前无活跃工蜂";
+    }
     if (!tasks.length) {
       feedEl.innerHTML = '<div style="color:var(--text-dim);text-align:center;padding:14px 0;">暂无蜂群任务记录</div>';
     } else {
+      const expanded = new Set(Array.from(feedEl.querySelectorAll("details[open]"),
+        el => el.closest("[data-task-id]").dataset.taskId));
       feedEl.innerHTML = tasks.map(t => {
         let badgeCls = "";
         if (t.status === "running") badgeCls = "pill-amber";
         else if (t.status === "completed") badgeCls = "pill-green";
         else if (t.status === "native_delegated") badgeCls = "pill-blue";
-        else if (t.status === "failed" || t.status === "boundary_violation") badgeCls = "pill-red";
+        else if (["failed", "cancelled", "boundary_violation"].includes(t.status)) badgeCls = "pill-red";
 
         const violHtml = (t.boundary_violations && t.boundary_violations.length)
           ? `<div style="margin-top:6px;color:var(--red-text);font-weight:600;">越界修改告警：${t.boundary_violations.map(esc).join(", ")}</div>`
           : "";
         const changedHtml = (t.changed_files && t.changed_files.length)
           ? `<div style="margin-top:5px;">改动文件：${t.changed_files.map(f => `<span class="code-chip">${esc(f)}</span>`).join("")}</div>`
-          : "";
+          : '<div>改动文件：无记录</div>';
 
         return `
-          <div class="task-box" id="queue-${esc(t.task_id)}">
+          <div class="task-box" id="queue-${esc(t.task_id)}" data-task-id="${esc(t.task_id)}"${highlightedTaskId === t.task_id ? ' style="border-color:var(--hub)"' : ""}>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                 <strong>${esc(t.title)}</strong>
@@ -176,17 +325,23 @@
                 <span class="code-chip">${esc(t.mode)}</span>
                 <span class="card-meta">槽位 ${esc(t.slot_label || t.slot_id)} · 模型 ${esc(t.model)} · 思考 ${esc(t.reasoning_effort)}</span>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;">
+              <div class="card-actions">
                 <span class="card-meta">Token: ${fmtTokens((t.in_tokens || 0) + (t.out_tokens || 0))}</span>
                 <span class="elapsed">${formatElapsed(t)}</span>
+                <button type="button" class="btn-sm" data-task-transcript="${esc(t.task_id)}">看进展</button>
                 ${t.status === "running" ? `<button class="btn-danger btn-sm" data-task-cancel="${esc(t.task_id)}">终止</button>` : ""}
               </div>
             </div>
             ${t.status === "running" ? `<div class="log-tail truncate" title="${esc(workerLog(t))}">${esc(workerLog(t))}</div>` : ""}
-            ${changedHtml}
+            ${renderTaskStageCharge(t)}
             ${violHtml}
             ${t.error ? `<div style="margin-top:6px;color:var(--red-text);white-space:pre-wrap;font-size:11.5px;">${esc(t.error)}</div>` : ""}
-            ${t.summary ? `<div style="margin-top:6px;color:var(--text-sec);white-space:pre-wrap;font-size:12px;">${esc(t.summary.slice(0, 600))}</div>` : ""}
+            <details${expanded.has(t.task_id) ? " open" : ""}>
+              <summary>展开详情${t.summary ? ` · ${esc(t.summary.slice(0, 80))}${t.summary.length > 80 ? "…" : ""}` : ""}</summary>
+              <div>引擎 <span class="code-chip">${esc(t.engine || "—")}</span> · 会话 ID <span class="code-chip">${esc(t.session_id || "—")}</span></div>
+              ${changedHtml}
+              ${t.summary ? `<div style="white-space:pre-wrap;">${esc(t.summary)}</div>` : ""}
+            </details>
           </div>
         `;
       }).join("");
@@ -446,40 +601,52 @@
     if (!btn) return;
     const snap = await callServerTool("app_manage_task_or_lock", { action: "release_lock", target_id: btn.dataset.lockRelease });
     renderDashboard(snap);
+    if (snap?.operation?.ok === false || snap?.isError === true) return;
     showToast("已释放指定文件领地锁");
   });
 
   document.getElementById("clearAllLocksBtn").addEventListener("click", async () => {
     const snap = await callServerTool("app_manage_task_or_lock", { action: "clear_locks", target_id: "" });
     renderDashboard(snap);
+    if (snap?.operation?.ok === false || snap?.isError === true) return;
     showToast("已清空所有残留领地锁");
   });
 
-  async function handleTaskCancel(ev) {
-    const btn = ev.target.closest("button[data-task-cancel]");
-    if (!btn) return;
-    btn.disabled = true;
+  async function cancelTask(taskId) {
     try {
-      const snap = await callServerTool("app_manage_task_or_lock", { action: "cancel_task", target_id: btn.dataset.taskCancel });
+      const snap = await callServerTool("app_manage_task_or_lock", { action: "cancel_task", target_id: taskId });
       renderDashboard(snap);
       if (snap?.operation?.ok) showToast("已终止该任务并释放锁");
+      return Boolean(snap?.operation?.ok);
     } catch (error) {
       showToast("终止任务失败：" + error.message);
-    } finally {
-      btn.disabled = false;
+      return false;
     }
   }
 
-  document.getElementById("tasksFeedContainer").addEventListener("click", handleTaskCancel);
+  async function handleTaskAction(ev) {
+    const tid = ev.target.closest("button[data-task-transcript]")?.dataset.taskTranscript;
+    if (tid) return taskDrawer.open(tid);
+    const btn = ev.target.closest("button[data-task-cancel]");
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await cancelTask(btn.dataset.taskCancel);
+    } finally {
+      btn.disabled = Boolean(window.__lanInfo?.client_read_only);
+    }
+  }
+
+  document.getElementById("tasksFeedContainer").addEventListener("click", handleTaskAction);
   const liveWorkers = document.getElementById("liveWorkers");
-  liveWorkers.addEventListener("click", handleTaskCancel);
+  liveWorkers.addEventListener("click", handleTaskAction);
   liveWorkers.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-live-monitor]");
     if (!btn) return;
     switchMainTab("tab-monitor");
     const queue = document.getElementById("taskQueueCard");
     queue.focus({ preventScroll: true });
-    const task = document.getElementById(`queue-${btn.closest(".worker-row").dataset.taskId}`);
+    const task = queue.querySelector(`#queue-${CSS.escape(btn.closest(".worker-row").dataset.taskId)}`);
     (task || queue).scrollIntoView({ block: "nearest" });
   });
 

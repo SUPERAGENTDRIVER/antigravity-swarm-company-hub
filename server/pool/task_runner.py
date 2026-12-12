@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -18,8 +20,18 @@ try:
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-from .models import AccountSlot, SwarmTaskItem
+from .agy_cli import build_agy_env, build_agy_exec_command, discover_agy_binary, parse_agy_json_output
+from .models import (
+    AccountSlot,
+    EXPLICIT_REASONING_EFFORTS,
+    SwarmTaskItem,
+    _resolve_slot_model_for_target,
+    _slot_has_usable_quota,
+    _slot_known_models,
+    _slot_quota_score,
+)
 from .codex_cli import _kill_process_tree, discover_codex_binary
+from advisor_gate import ALLOWED_GATES, assess_advisor_gate
 from config import make_error, validate_enum, validate_known_keys
 from prompt_compiler import (
     check_state_bloat,
@@ -37,6 +49,53 @@ from territory_lock import resolve_workspace_directory
 
 _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TOML_MCP_HEADER_RE = re.compile(r"^\s*\[mcp_servers\.([^\.\]]+)\]\s*$")
+_GATEWAY_ERROR_LINE_RE = re.compile(
+    r"(?im)^ERROR:\s*(?:Reconnecting\.\.\.|.*(?:\b(?:502|503|504|429)\b|stream disconnected|connection reset|econnrefused|etimedout|gateway timeout|upstream connect error))"
+)
+_GATEWAY_ERROR_PREFIX_RE = re.compile(
+    r"(?i)^(?:Reconnecting\.\.\.|(?:HTTP(?:/\d(?:\.\d)?)?\s+)?(?:502|503|504|429)\b|"
+    r"stream disconnected|connection reset|econnrefused|etimedout|gateway timeout|upstream connect error)"
+)
+_IRREVERSIBLE_STREAM_ERROR_RE = re.compile(
+    r"(?im)^ERROR:\s*(?:Reconnecting\.\.\.\s*[45]/5\b|.*stream disconnected before completion)"
+)
+_EARLY_RETRY_RE = re.compile(r"(?i)^ERROR:\s*Reconnecting\.\.\.\s*[123]/5\b")
+_RESEARCH_SUFFIX = (
+    "\n\n根据任务实际需要使用联网检索：涉及上游最新版本、外部 API、官方文档或生僻报错时，优先查阅权威来源并附可核验链接；"
+    "纯本地源码分析直接引用文件路径、行号和验证结果，无须为满足引用形式额外联网（严禁修改本地文件）。"
+)
+
+
+class _IrreversibleStreamError(RuntimeError):
+    pass
+
+
+def _resolve_codex_timeout(mode: str, complexity: str = "medium") -> float:
+    if mode == "check":
+        return 60.0
+    if complexity == "low":
+        return 420.0
+    if complexity == "high":
+        return 900.0
+    return 660.0
+
+
+def _is_explicit_gateway_failure(
+    log_text: str, error_text: str, timed_out: bool, has_output_or_changes: bool,
+) -> bool:
+    if error_text.strip().lower().startswith(("cancelled", "canceled", "用户取消", "已由用户在控制台手动终止")):
+        return False
+    if timed_out and not has_output_or_changes:
+        return True
+
+    error_lines = error_text.splitlines()
+    if len(error_lines) == 1 and _GATEWAY_ERROR_PREFIX_RE.match(error_lines[0]):
+        error_lines[0] = "ERROR: " + error_lines[0]
+    return any(
+        _GATEWAY_ERROR_LINE_RE.match(line)
+        for line in log_text.splitlines()[-40:] + error_lines
+        if not line.startswith(("+", "-", " "))
+    )
 
 
 def _format_toml_key_segment(key: str) -> str:
@@ -46,11 +105,8 @@ def _format_toml_key_segment(key: str) -> str:
     return f'"{escaped}"'
 
 
-def _collect_disabled_mcp_overrides(codex_home: str) -> List[str]:
-    """Read `$CODEX_HOME/config.toml` and emit `-c mcp_servers.<name>.enabled=false`
-    for every defined MCP server so coding workers do not spawn unrelated MCP child processes
-    (e.g. academic search servers) that slow startup or hold Windows stdio handles open.
-    """
+def _collect_disabled_mcp_overrides(codex_home: str, mode: str = "work", prompt: str = "") -> List[str]:
+    """Disable external MCP servers except those requested for research."""
     if not codex_home:
         return []
     cfg_path = Path(codex_home) / "config.toml"
@@ -84,8 +140,19 @@ def _collect_disabled_mcp_overrides(codex_home: str) -> List[str]:
                     seen.add(name)
                     server_names.append(name)
 
+    low_prompt = (prompt or "").lower() if mode == "research" else ""
+    academic_search = any(kw in low_prompt for kw in (
+        "pubmed", "mesh", "clinicaltrials", "doi", "pmid", "pmcid", "arxiv", "biorxiv",
+        "openalex", "semantic scholar", "文献检索", "学术文献", "查论文", "临床试验",
+    ))
     overrides: List[str] = []
     for name in server_names:
+        low_name = name.lower()
+        if mode == "research" and (
+            low_name in low_prompt
+            or (academic_search and any(k in low_name for k in ("academic", "pubmed", "nature", "scholar", "literature")))
+        ):
+            continue
         seg = _format_toml_key_segment(name)
         overrides.extend(["-c", f"mcp_servers.{seg}.enabled=false"])
     return overrides
@@ -99,6 +166,14 @@ def _file_stat_sig(path: Path) -> Optional[Tuple[int, int]]:
         return None
 
 
+def _kill_and_wait(proc: subprocess.Popen) -> None:
+    _kill_process_tree(proc)
+    try:
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+
+
 def _wait_subprocess_with_hang_guard(
     proc: subprocess.Popen,
     out_file: Optional[Path],
@@ -109,7 +184,7 @@ def _wait_subprocess_with_hang_guard(
     poll_interval: float = 0.5,
 ) -> int:
     """Poll `proc` in small increments so Windows grandchild processes holding inherited
-    stdout/stderr handles cannot stall a completed worker until the 900s timeout.
+    stdout/stderr handles cannot stall a completed worker until the total timeout.
     Once `out_file` (`-o` final message) exists with non-empty content and neither `out_file`
     nor `err_file` grows for `hang_idle_seconds`, kills the process tree and returns 0.
     """
@@ -117,6 +192,8 @@ def _wait_subprocess_with_hang_guard(
     last_activity = start_ts
     last_err_sig = _file_stat_sig(err_file)
     last_out_sig = _file_stat_sig(out_file) if out_file is not None else None
+    err_offset = 0
+    line_buf = b""
 
     while True:
         rc = proc.poll()
@@ -125,13 +202,36 @@ def _wait_subprocess_with_hang_guard(
 
         now = time.monotonic()
         if task_item.status == "cancelled":
-            _kill_process_tree(proc)
+            _kill_and_wait(proc)
             return -1
 
         cur_err_sig = _file_stat_sig(err_file)
         if cur_err_sig != last_err_sig:
             last_err_sig = cur_err_sig
             last_activity = now
+
+        if cur_err_sig is not None and cur_err_sig[0] > err_offset:
+            try:
+                with err_file.open("rb") as log:
+                    log.seek(err_offset)
+                    chunk = log.read(cur_err_sig[0] - err_offset)
+            except OSError:
+                chunk = b""  # Retry from the same offset on the next poll.
+            if chunk:
+                err_offset += len(chunk)
+                lines = (line_buf + chunk).split(b"\n")
+                # Keep the unfinished line across reads, including split UTF-8 bytes.
+                # A final line without a newline must itself match the full signature.
+                line_buf = lines[-1]
+                for raw_line in lines:
+                    if raw_line[:6].lower() != b"error:":
+                        continue
+                    line = raw_line.rstrip(b"\r").decode("utf-8", errors="replace")
+                    if _EARLY_RETRY_RE.match(line):
+                        continue
+                    if _IRREVERSIBLE_STREAM_ERROR_RE.match(line):
+                        _kill_and_wait(proc)
+                        raise _IrreversibleStreamError(line)
 
         cur_out_sig = _file_stat_sig(out_file) if out_file is not None else None
         if cur_out_sig != last_out_sig:
@@ -144,29 +244,63 @@ def _wait_subprocess_with_hang_guard(
             and cur_out_sig[0] > 0
             and (now - last_activity) >= hang_idle_seconds
         ):
-            _kill_process_tree(proc)
+            _kill_and_wait(proc)
+            task_item.hang_guard_triggered = True
             return 0
 
         if (now - start_ts) >= total_timeout:
-            _kill_process_tree(proc)
+            _kill_and_wait(proc)
             raise subprocess.TimeoutExpired(cmd=getattr(proc, "args", "codex"), timeout=total_timeout)
 
         time.sleep(poll_interval)
 
 
 class TaskRunnerMixin:
-    def pick_best_slot(self, preferred_slot_id: str = "", resume_session_id: str = "") -> Tuple[Optional[AccountSlot], str]:
+    def _degraded_slots(self) -> Dict[str, float]:
+        degraded_map = getattr(self, "_slot_degraded_until", None)
+        if degraded_map is None:
+            degraded_map = self._slot_degraded_until = {}
+        return degraded_map
+
+    def _is_slot_temporarily_degraded(self, slot_id: str, now_mono: Optional[float] = None) -> bool:
+        # Called while pick_best_slot holds the pool mutex.
+        degraded_map = self._degraded_slots()
+        now = time.monotonic() if now_mono is None else now_mono
+        expiry = degraded_map.get(slot_id)
+        if expiry is None:
+            return False
+        if now < expiry:
+            return True
+        degraded_map.pop(slot_id, None)
+        return False
+
+    def _mark_slot_gateway_degraded(self, slot_id: str, cooldown_sec: float = 60.0) -> None:
         with self._mutex:
+            self._degraded_slots()[slot_id] = time.monotonic() + cooldown_sec
+
+    def pick_best_slot(
+        self,
+        preferred_slot_id: str = "",
+        resume_session_id: str = "",
+        required_model: str = "",
+        reserve_active: bool = False,
+    ) -> Tuple[Optional[AccountSlot], str]:
+        with self._mutex:
+            def _finalize(chosen: Optional[AccountSlot], reason: str) -> Tuple[Optional[AccountSlot], str]:
+                if chosen is not None and reserve_active:
+                    chosen.active_tasks += 1
+                return chosen, reason
+
             if resume_session_id and resume_session_id in self._session_slot_map:
                 pinned_id = self._session_slot_map[resume_session_id]
                 if pinned_id in self.slots:
-                    return self.slots[pinned_id], "按会话 ID 自动路由回原创建槽位"
+                    return _finalize(self.slots[pinned_id], "按会话 ID 自动路由回原创建槽位")
 
             if preferred_slot_id and preferred_slot_id != "auto":
                 chosen = self.slots.get(preferred_slot_id)
                 if not chosen:
-                    return None, f"指定的账号槽位 '{preferred_slot_id}' 不存在"
-                return chosen, "使用手动指定槽位"
+                    return _finalize(None, f"指定的账号槽位 '{preferred_slot_id}' 不存在")
+                return _finalize(chosen, "使用手动指定槽位")
 
             reserve = float(self.settings.get("min_reserve_quota_pct", 3.0))
             logged = [s for s in self.slots.values() if s.logged_in]
@@ -174,17 +308,44 @@ class TaskRunnerMixin:
                 # Fallback to default slot in case user logged in externally without clicking refresh
                 for s in self.slots.values():
                     if s.is_default:
-                        return s, "尚未缓存登录态，尝试使用默认槽位执行"
-                return next(iter(self.slots.values()), None), "尝试首个槽位"
+                        return _finalize(s, "尚未缓存登录态，尝试使用默认槽位执行")
+                return _finalize(next(iter(self.slots.values()), None), "尝试首个槽位")
 
-            eligible = [s for s in logged if s.weekly_remaining_pct > reserve]
-            pool_to_rank = eligible if eligible else logged
+            req_model = str(required_model or "").strip()
+            candidates = logged
+            if req_model and req_model != "cli-default":
+                matched = [s for s in logged if _resolve_slot_model_for_target(s, req_model) is not None]
+                if matched:
+                    candidates = matched
+                elif all(_slot_known_models(s) for s in logged):
+                    return _finalize(None, f"当前已接入账号中未找到支持模型 '{req_model}' 的槽位，请刷新模型或切换其他模型")
+                else:
+                    req_model = ""
 
-            def _score(s: AccountSlot) -> float:
-                return s.weekly_remaining_pct - (s.active_tasks * 18.0) + (4.0 if s.is_default else 0.0)
+            eligible = [s for s in candidates if _slot_has_usable_quota(s, reserve)]
+            pool_to_rank = eligible if eligible else candidates
+            now_mono = time.monotonic()
 
-            best = max(pool_to_rank, key=_score)
-            return best, f"负载均衡选槽（剩余周配额 {best.weekly_remaining_pct}%，当前并发 {best.active_tasks}）"
+            def _rank(s: AccountSlot) -> Tuple[bool, bool, int, float, int]:
+                return (
+                    self._is_slot_temporarily_degraded(s.slot_id, now_mono),
+                    bool(s.balance_low),
+                    int(s.active_tasks),
+                    -float(_slot_quota_score(s)),
+                    -int(bool(s.is_default)),
+                )
+
+            best = min(pool_to_rank, key=_rank)
+            if req_model and req_model != "cli-default":
+                quota_note = (
+                    f"候选 {len(eligible)}/{len(candidates)} 有额度"
+                    if eligible
+                    else f"候选 {len(candidates)} 槽位额度偏紧，择优兜底"
+                )
+                reason = f"按 GPT 模型 '{req_model}' 自动路由至「{best.display_name}」（{quota_note}，并发 {best.active_tasks}）"
+            else:
+                reason = f"负载均衡选槽（额度分 {round(_slot_quota_score(best), 1)}，当前并发 {best.active_tasks}）"
+            return _finalize(best, reason)
 
     # ---------------- Task & Swarm Execution ----------------
 
@@ -208,7 +369,7 @@ class TaskRunnerMixin:
             if comp == "low":
                 return "low"
             return "medium"
-        if configured in ("low", "medium", "high", "xhigh"):
+        if configured in EXPLICIT_REASONING_EFFORTS:
             return configured
         return "medium"
 
@@ -352,14 +513,17 @@ class TaskRunnerMixin:
         changed_files: Optional[List[str]] = None,
         wait: bool = False,
         shared_baseline: Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]] = None,
+        model_override: str = "",
+        gate: str = "",
+        override: bool = False,
     ) -> Dict[str, Any]:
-        err = validate_enum(mode, {"work", "review", "research", "resume", "check"}, "mode")
+        err = validate_enum(mode, {"work", "review", "research", "resume", "check", "consult"}, "mode")
         if err:
             return err
         err_c = validate_enum(complexity, {"low", "medium", "high"}, "complexity")
         if err_c:
             return err_c
-        if mode == "check" and isinstance(workspace_dir, str) and not workspace_dir.strip():
+        if mode in ("check", "consult") and isinstance(workspace_dir, str) and not workspace_dir.strip():
             ws_dir = ""
         else:
             workspace = resolve_workspace_directory(workspace_dir)
@@ -374,11 +538,47 @@ class TaskRunnerMixin:
         task_id = f"task-{uuid.uuid4().hex[:8]}"
         requires_lock = mode in ("work", "resume")
 
+        if mode == "consult":
+            return self._start_consult_task(
+                task_id=task_id,
+                title=title,
+                prompt=prompt,
+                ws_dir=ws_dir,
+                state_doc_path=state_doc_path,
+                preferred_slot_id=preferred_slot_id,
+                complexity=complexity,
+                wait=wait,
+                model_override=model_override,
+                gate=gate,
+                override=override,
+            )
+
         # Hard gate: require valid STATE.md before dispatching code-writing work tasks
         if mode == "work":
             gate_err = self._check_state_doc_gate(ws_dir, state_doc_path)
             if gate_err:
                 return {"ok": False, "error": gate_err, "state_doc_missing": True}
+
+        split_warnings = self._collect_split_warnings(ws_dir, owned_list, complexity, mode)
+
+        def _with_warnings(res: Dict[str, Any]) -> Dict[str, Any]:
+            if split_warnings and (res.get("ok") or "task" in res or "task_id" in res):
+                res = dict(res)
+                res["split_warnings"] = list(split_warnings)
+            return res
+
+        role = "review" if mode == "review" else "work"
+        if (preferred_slot_id == "agy"
+                or (mode in ("resume", "research") and bool(resume_session_id)
+                    and self._session_slot_map.get(resume_session_id) == "agy")
+                or (preferred_slot_id in ("", "auto")
+                    and (mode == "review" or not bool(self.settings.get("use_cli_default_model", True)))
+                    and str(self.settings.get(f"{role}_slot_id") or "").strip() == "agy")):
+            chosen_model = model_override.strip() or str(self.settings.get(f"{role}_model") or "").strip()
+            return _with_warnings(self._start_agy_task(
+                task_id, title, prompt, ws_dir, mode, chosen_model, owned_list, state_doc_path,
+                acceptance_criteria, resume_session_id, complexity, changed_files, wait, shared_baseline,
+            ))
 
         # Check optional Codex toggle first, OR Gemini native reviewer selected for review mode!
         codex_enabled = bool(self.settings.get("codex_enabled", True))
@@ -422,6 +622,8 @@ class TaskRunnerMixin:
                     native_model_slug = "pro"
                 elif rm == "gemini-flash":
                     native_model_slug = "flash"
+                elif rm == "gemini-flash-lite":
+                    native_model_slug = "flash_lite"
                 else:
                     native_model_slug = "inherit"
             native_summary = "Codex 外部调用开关当前为【关闭】，已生成原生子代理派工单。"
@@ -461,7 +663,7 @@ class TaskRunnerMixin:
                 self.tasks[task_id] = item
                 self._save_state()
 
-            return {
+            return _with_warnings({
                 "ok": True,
                 "codex_enabled": codex_enabled,
                 "execution_route": "antigravity_native_iqc" if review_via_gemini else "antigravity_native_subagent",
@@ -475,7 +677,7 @@ class TaskRunnerMixin:
                     if review_via_gemini
                     else native_next_step
                 ),
-            }
+            })
 
         # Codex Enabled Mode
         codex_bin = discover_codex_binary()
@@ -489,98 +691,395 @@ class TaskRunnerMixin:
                 ),
             }
 
-        # Apply pinned slot for work/review if caller left slot as 'auto'
+        # Apply pinned slot or model-based auto-pool routing when caller left slot as 'auto'
+        use_default_m = bool(self.settings.get("use_cli_default_model", True))
         effective_preferred_slot = preferred_slot_id
+        required_model_for_pool = ""
         if (not effective_preferred_slot or effective_preferred_slot == "auto") and not resume_session_id:
-            if not bool(self.settings.get("use_cli_default_model", True)):
+            if not use_default_m:
                 pinned_sid = (
                     str(self.settings.get("review_slot_id") or "").strip()
                     if mode == "review"
                     else str(self.settings.get("work_slot_id") or "").strip()
                 )
-                if pinned_sid and pinned_sid in self.slots:
+                configured_role_model = (
+                    str(self.settings.get("review_model") or "").strip()
+                    if mode == "review"
+                    else str(self.settings.get("work_model") or "").strip()
+                )
+                if pinned_sid and pinned_sid != "auto" and pinned_sid in self.slots:
                     effective_preferred_slot = pinned_sid
+                elif configured_role_model and configured_role_model != "cli-default":
+                    required_model_for_pool = configured_role_model
 
-        slot, route_reason = self.pick_best_slot(effective_preferred_slot, resume_session_id)
+        slot, route_reason = self.pick_best_slot(
+            effective_preferred_slot,
+            resume_session_id,
+            required_model=required_model_for_pool,
+            reserve_active=True,
+        )
         if not slot:
             return {"ok": False, "error": route_reason}
 
+        submitted = False
+        lock_acquired = False
+        registered = False
+        try:
+            if slot.auth_mode in ("openai_api", "custom_api") and hasattr(self, "maybe_refresh_slot_balance_async"):
+                try:
+                    self.maybe_refresh_slot_balance_async(slot.slot_id, ttl_sec=60.0)
+                except Exception:
+                    pass
+
+            # Acquire file territory lock for write modes
+            if requires_lock:
+                ok, msg, _ = self.locks.acquire_lock(
+                    task_id=task_id,
+                    worker_name=f"gpt:{slot.display_name}:{title}",
+                    engine="codex",
+                    workspace_dir=ws_dir,
+                    owned_paths=owned_list,
+                    state_doc_path=state_doc_path,
+                    shared_baseline=shared_baseline,
+                )
+                if not ok:
+                    return {"ok": False, "error": msg}
+                lock_acquired = True
+
+            if slot.api_model and slot.api_model != "cli-default" and use_default_m:
+                chosen_model = slot.api_model
+            elif use_default_m:
+                chosen_model = "cli-default"
+            else:
+                chosen_model = (
+                    str(self.settings.get("review_model", "gpt-6.2-sol"))
+                    if mode == "review"
+                    else str(self.settings.get("work_model", "gpt-6.2-astra"))
+                )
+                mapped_model = _resolve_slot_model_for_target(slot, chosen_model)
+                if mapped_model:
+                    chosen_model = mapped_model
+            tier = str(self.settings.get("service_tier", "fast"))
+            effort = self._resolve_reasoning_effort(mode=mode, complexity=complexity)
+
+            task_item = SwarmTaskItem(
+                task_id=task_id,
+                title=title,
+                mode=mode,
+                engine="codex",
+                slot_id=slot.slot_id,
+                slot_label=f"{slot.display_name} ({slot.email or slot.slot_id})",
+                model=chosen_model,
+                service_tier=tier,
+                reasoning_effort=effort,
+                workspace_dir=ws_dir,
+                owned_paths=owned_list,
+                state_doc_path=state_doc_path,
+                status="running",
+                created_at=time.time(),
+                started_at=time.time(),
+                session_id=resume_session_id,
+                log_path=str(self.logs_root / f"{task_id}.log"),
+            )
+
+            with self._mutex:
+                self.tasks[task_id] = task_item
+                registered = True
+                self._save_state()
+                fut = self._executor.submit(
+                    self._run_codex_subprocess,
+                    codex_bin,
+                    slot,
+                    task_item,
+                    prompt,
+                    acceptance_criteria,
+                    resume_session_id,
+                    changed_files,
+                    complexity=complexity,
+                )
+                submitted = True
+        finally:
+            if not submitted:
+                try:
+                    if lock_acquired:
+                        self.locks.force_release(task_id)
+                finally:
+                    with self._mutex:
+                        slot.active_tasks = max(0, slot.active_tasks - 1)
+                        if registered:
+                            self.tasks.pop(task_id, None)
+                            self._save_state()
+
+        if wait:
+            fut.result()
+            with self._mutex:
+                done_item = asdict(self.tasks[task_id])
+            return _with_warnings({"ok": done_item["status"] == "completed", "route_reason": route_reason, "task": done_item})
+
+        return _with_warnings({
+            "ok": True,
+            "async": True,
+            "task_id": task_id,
+            "slot_id": slot.slot_id,
+            "slot_label": task_item.slot_label,
+            "route_reason": route_reason,
+            "status": "running",
+        })
+
+    @staticmethod
+    def _collect_split_warnings(ws_dir: str, owned_paths: List[str], complexity: str, mode: str) -> List[str]:
+        if mode != "work" or not owned_paths:
+            return []
+        warnings: List[str] = []
+        count = len(owned_paths)
+        if count > 4:
+            warnings.append(
+                f"单蜂 owned_paths 文件数偏多（{count} 项 > 4），建议核查是否可先落盘共享契约再按 1～3 文件并行拆单。"
+            )
+        dir_paths: List[str] = []
+        ws_path = Path(ws_dir) if ws_dir else None
+        for raw_p in owned_paths:
+            p_str = str(raw_p or "").strip()
+            if not p_str:
+                continue
+            is_dir_entry = p_str.endswith(("/", "\\"))
+            if not is_dir_entry and ws_path is not None:
+                try:
+                    is_dir_entry = (ws_path / p_str).is_dir()
+                except OSError:
+                    is_dir_entry = False
+            if is_dir_entry:
+                dir_paths.append(p_str)
+        if dir_paths:
+            warnings.append(
+                f"检测到目录级宽泛领地（{', '.join(dir_paths)}），请注意控制单蜂实际读写文件范围。"
+            )
+        if count >= 4 and complexity in ("low", "medium"):
+            warnings.append(
+                f"4+ 文件任务（{count} 项）配 complexity='{complexity}' 存在 420s/660s 超时风险，建议拆小单或使用 complexity='high'。"
+            )
+        return warnings
+
+    def _start_consult_task(
+        self,
+        task_id: str,
+        title: str,
+        prompt: str,
+        ws_dir: str,
+        state_doc_path: str,
+        preferred_slot_id: str,
+        complexity: str,
+        wait: bool,
+        model_override: str,
+        gate: str,
+        override: bool,
+    ) -> Dict[str, Any]:
+        err_gate = validate_enum(gate, ALLOWED_GATES, "gate")
+        if err_gate:
+            return err_gate
+        if not isinstance(override, bool):
+            return make_error("INVALID_ARGUMENT", "override 必须为布尔值")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return make_error("INVALID_ARGUMENT", "prompt 必须为非空字符串")
+
+        clean_title = title.strip() if isinstance(title, str) else ""
+        with self._mutex:
+            must_consult_projects = list(self.settings.get("must_consult_projects") or [])
+            auto_advisor_enabled = bool(self.settings.get("auto_advisor_enabled", True))
+            configured_model = str(self.settings.get("advisor_model") or "")
+            configured_slot = str(self.settings.get("advisor_slot_id") or "")
+            service_tier = str(self.settings.get("service_tier", "fast"))
+
+        routing = self.tribody.evaluate_routing(None, None, None, must_consult_projects, ws_dir)
+        effective_override = bool(override) or bool(routing.get("must_consult"))
+
+        assessment: Optional[Dict[str, Any]] = None
+        effective_gate = gate
+        if gate == "auto_judge":
+            assessment = assess_advisor_gate(clean_title or prompt, prompt)
+            if not assessment.get("needed") and not effective_override:
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "skip_reason": "auto_judge_not_needed",
+                    "assessment": assessment,
+                    "message": str(assessment.get("reason") or "智能自判：常规任务无需消耗顾问配额，继续推进。"),
+                }
+            if assessment.get("needed") and assessment.get("resolved_gate") in ALLOWED_GATES:
+                effective_gate = str(assessment["resolved_gate"])
+
+        if not effective_override and not auto_advisor_enabled:
+            return {
+                "ok": True,
+                "skipped": True,
+                "skip_reason": "auto_advisor_disabled",
+                "message": "自动顾问开关当前已关闭，已跳过顾问请示，由总指挥继续常规执行。",
+            }
+
+        chosen_model = ((model_override or "").strip() or configured_model.strip()).strip()
+        pref_slot = (preferred_slot_id or "").strip()
+        chosen_slot = ("" if pref_slot in ("", "auto") else pref_slot) or configured_slot.strip()
+        if not chosen_model:
+            return {
+                "ok": True,
+                "skipped": True,
+                "skip_reason": "advisor_model_not_selected",
+                "message": "尚未在控制台选定顾问模型，已跳过自动顾问请示（请在『调度策略』选择 Agy Claude 等顾问模型）。",
+            }
+
+        use_agy = chosen_slot in ("", "agy")
+        slot: Optional[AccountSlot] = None
+        codex_bin: Optional[str] = None
+        if use_agy:
+            if not discover_agy_binary():
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "skip_reason": "agy_not_installed",
+                    "message": "本机未检测到 agy CLI，已跳过自动顾问请示。",
+                }
+        else:
+            with self._mutex:
+                slot = self.slots.get(chosen_slot)
+            if slot is None:
+                return make_error("INVALID_ARGUMENT", f"顾问槽位不存在: {chosen_slot}")
+            codex_bin = discover_codex_binary()
+            if not codex_bin:
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "skip_reason": "codex_not_installed",
+                    "message": "本机未检测到 codex CLI，已跳过自动顾问请示。",
+                }
+
+        claude_pct: Optional[float] = None
+        if use_agy:
+            claude = self.get_agy_status(force=False, refresh_if_stale=False).get("claude") or {}
+            percentages = (claude.get("weekly_remaining_pct"), claude.get("five_hour_remaining_pct"))
+            claude_pct = min((pct for pct in percentages if pct is not None), default=None)
+
+        gate_res = self.tribody.reserve_gate(
+            event_id="",
+            gate=effective_gate,
+            reason=clean_title[:120] or prompt.strip()[:120],
+            override=effective_override,
+            advisor_pct=claude_pct,
+            project=ws_dir,
+        )
+        if not gate_res.get("ok"):
+            return {
+                "ok": True,
+                "skipped": True,
+                "skip_reason": gate_res.get("error_code") or "GATE_BLOCKED",
+                "budget": gate_res.get("budget"),
+                "message": f"自动顾问触发防烧保护（{gate_res.get('error')}），已跳过顾问请示，由总指挥继续常规推进。",
+            }
+
+        if "## 关口类型" in prompt or "# 稀缺顾问关口简报" in prompt:
+            brief = prompt
+        else:
+            brief = self.tribody.compile_advisor_brief(
+                gate=effective_gate,
+                user_goal=clean_title or "关键关口顾问把关",
+                verified_facts=prompt,
+                option_a="见上述上下文",
+                option_b="请提出更优替代方案",
+            )
+
+        task_title = clean_title or f"顾问关口·{effective_gate}"
+        extra = {
+            "skipped": False,
+            "gate": gate_res,
+            "override": effective_override,
+            "advisor_model": chosen_model,
+        }
+
+        if use_agy:
+            res = dict(
+                self._start_agy_task(
+                    task_id=task_id,
+                    title=task_title,
+                    prompt=brief,
+                    ws_dir=ws_dir,
+                    mode="research",
+                    chosen_model=chosen_model,
+                    owned_list=[],
+                    state_doc_path=state_doc_path,
+                    acceptance_criteria="",
+                    resume_session_id="",
+                    complexity=complexity,
+                    changed_files=None,
+                    wait=wait,
+                    shared_baseline=None,
+                    raw_prompt_passthrough=True,
+                )
+            )
+            res.update(extra)
+            return res
+
+        assert slot is not None and codex_bin is not None
         if slot.auth_mode in ("openai_api", "custom_api") and hasattr(self, "maybe_refresh_slot_balance_async"):
             try:
                 self.maybe_refresh_slot_balance_async(slot.slot_id, ttl_sec=60.0)
             except Exception:
                 pass
 
-        # Acquire file territory lock for write modes
-        if requires_lock:
-            ok, msg, _ = self.locks.acquire_lock(
-                task_id=task_id,
-                worker_name=f"gpt:{slot.display_name}:{title}",
-                engine="codex",
-                workspace_dir=ws_dir,
-                owned_paths=owned_list,
-                state_doc_path=state_doc_path,
-                shared_baseline=shared_baseline,
-            )
-            if not ok:
-                return {"ok": False, "error": msg}
-
-        use_default_m = bool(self.settings.get("use_cli_default_model", True))
-        if slot.auth_mode in ("openai_api", "custom_api") and slot.api_model and use_default_m:
-            chosen_model = slot.api_model
-        elif use_default_m:
-            chosen_model = "cli-default"
-        else:
-            chosen_model = (
-                str(self.settings.get("review_model", "gpt-6.2-sol"))
-                if mode == "review"
-                else str(self.settings.get("work_model", "gpt-6.2-astra"))
-            )
-        tier = str(self.settings.get("service_tier", "fast"))
-        effort = self._resolve_reasoning_effort(mode=mode, complexity=complexity)
-
+        now = time.time()
         task_item = SwarmTaskItem(
             task_id=task_id,
-            title=title,
-            mode=mode,
+            title=task_title,
+            mode="research",
             engine="codex",
             slot_id=slot.slot_id,
             slot_label=f"{slot.display_name} ({slot.email or slot.slot_id})",
             model=chosen_model,
-            service_tier=tier,
-            reasoning_effort=effort,
+            service_tier=service_tier,
+            reasoning_effort=self._resolve_reasoning_effort(mode="research", complexity=complexity),
             workspace_dir=ws_dir,
-            owned_paths=owned_list,
+            owned_paths=[],
             state_doc_path=state_doc_path,
             status="running",
-            created_at=time.time(),
-            started_at=time.time(),
-            session_id=resume_session_id,
+            created_at=now,
+            started_at=now,
+            session_id="",
             log_path=str(self.logs_root / f"{task_id}.log"),
         )
-
         with self._mutex:
             slot.active_tasks += 1
             self.tasks[task_id] = task_item
-            self._save_state()
+            try:
+                self._save_state()
+                fut = self._executor.submit(
+                    self._run_codex_subprocess,
+                    codex_bin,
+                    slot,
+                    task_item,
+                    brief,
+                    "",
+                    "",
+                    None,
+                    raw_prompt_passthrough=True,
+                    complexity=complexity,
+                )
+            except Exception as exc:
+                slot.active_tasks = max(0, slot.active_tasks - 1)
+                task_item.status = "failed"
+                task_item.error = str(exc)
+                task_item.finished_at = time.time()
+                self._save_state()
+                return {"ok": False, "error": task_item.error, **extra}
 
-        fut = self._executor.submit(
-            self._run_codex_subprocess,
-            codex_bin,
-            slot,
-            task_item,
-            prompt,
-            acceptance_criteria,
-            resume_session_id,
-            changed_files,
-        )
-
+        route_reason = f"使用顾问槽位 {slot.display_name} ({slot.slot_id})"
         if wait:
             fut.result()
             with self._mutex:
                 done_item = asdict(self.tasks[task_id])
-            return {"ok": done_item["status"] == "completed", "route_reason": route_reason, "task": done_item}
-
+            return {
+                "ok": done_item["status"] == "completed",
+                "route_reason": route_reason,
+                "task": done_item,
+                **extra,
+            }
         return {
             "ok": True,
             "async": True,
@@ -589,7 +1088,237 @@ class TaskRunnerMixin:
             "slot_label": task_item.slot_label,
             "route_reason": route_reason,
             "status": "running",
+            **extra,
         }
+
+    def _start_agy_task(
+        self, task_id: str, title: str, prompt: str, ws_dir: str, mode: str, chosen_model: str,
+        owned_list: List[str], state_doc_path: str, acceptance_criteria: str, resume_session_id: str,
+        complexity: str, changed_files: Optional[List[str]], wait: bool,
+        shared_baseline: Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]],
+        raw_prompt_passthrough: bool = False,
+    ) -> Dict[str, Any]:
+        agy_bin = discover_agy_binary()
+        if not agy_bin:
+            return {"ok": False, "error": "未检测到官方 agy CLI，请先安装 Google Antigravity CLI。"}
+
+        now = time.time()
+        task_item = SwarmTaskItem(
+            task_id=task_id, title=title, mode=mode, engine="agy", slot_id="agy",
+            slot_label=f"Antigravity CLI ({chosen_model or '默认'})", model=chosen_model or "cli-default",
+            service_tier="agy", reasoning_effort=self._resolve_reasoning_effort(mode, complexity),
+            workspace_dir=ws_dir, owned_paths=owned_list, state_doc_path=state_doc_path,
+            status="running", created_at=now, started_at=now, session_id=resume_session_id,
+            log_path=str(self.logs_root / f"{task_id}.log"),
+        )
+        if mode in ("work", "resume"):
+            ok, msg, _ = self.locks.acquire_lock(
+                task_id=task_id, worker_name=f"agy:{chosen_model}:{title}", engine="agy",
+                workspace_dir=ws_dir, owned_paths=owned_list, state_doc_path=state_doc_path,
+                shared_baseline=shared_baseline,
+            )
+            if not ok:
+                return {"ok": False, "error": msg}
+
+        with self._mutex:
+            self.tasks[task_id] = task_item
+            try:
+                self._save_state()
+                future = self._executor.submit(
+                    self._run_agy_subprocess, agy_bin, task_item, prompt, acceptance_criteria,
+                    resume_session_id, changed_files, raw_prompt_passthrough=raw_prompt_passthrough,
+                )
+            except Exception as exc:
+                self.locks.force_release(task_id)
+                task_item.status = "failed"
+                task_item.error = str(exc)
+                task_item.finished_at = time.time()
+                self._save_state()
+                return {"ok": False, "error": task_item.error}
+        route_reason = "使用官方 Antigravity CLI 通道"
+        if wait:
+            future.result()
+            with self._mutex:
+                done_item = asdict(task_item)
+            return {"ok": done_item["status"] == "completed", "route_reason": route_reason, "task": done_item}
+        return {
+            "ok": True, "async": True, "task_id": task_id, "slot_id": "agy",
+            "slot_label": task_item.slot_label, "route_reason": route_reason, "status": "running",
+        }
+
+    def _run_agy_subprocess(
+        self, agy_bin: str, task_item: SwarmTaskItem, raw_prompt: str, acceptance_criteria: str,
+        resume_session_id: str, changed_files: Optional[List[str]],
+        raw_prompt_passthrough: bool = False,
+    ) -> None:
+        task_id = task_item.task_id
+        mode = task_item.mode
+        stdout_path = self.logs_root / f"{task_id}.stdout.json"
+        stderr_path = Path(task_item.log_path)
+        work_cwd = task_item.workspace_dir
+        status, error = "completed", ""
+        try:
+            with ExitStack() as cleanup:
+                if raw_prompt_passthrough:
+                    final_prompt = raw_prompt
+                    if not work_cwd:
+                        work_cwd = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="agy_advisor_"))
+                elif mode == "check":
+                    final_prompt = "只回复这一句: GPT 已接通"
+                    if not work_cwd:
+                        work_cwd = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="agy_check_"))
+                elif mode == "review":
+                    final_prompt = compile_review_prompt(
+                        work_cwd, raw_prompt, task_item.state_doc_path, changed_files=changed_files,
+                    )
+                elif mode == "research":
+                    final_prompt = raw_prompt.strip() + _RESEARCH_SUFFIX
+                else:
+                    final_prompt = compile_worker_prompt(
+                        raw_task=raw_prompt, owned_paths=task_item.owned_paths, workspace_dir=work_cwd,
+                        state_doc_path=task_item.state_doc_path, acceptance_criteria=acceptance_criteria,
+                        inject_guardrails=bool(self.settings.get("inject_guardrails", True)),
+                        allow_nested_subagents=bool(self.settings.get("allow_nested_subagents", False)),
+                    )
+                cmd, prompt_file_path = build_agy_exec_command(
+                    agy_bin, task_item.model, final_prompt, mode=mode, resume_session_id=resume_session_id,
+                    effort=task_item.reasoning_effort, prompt_file_dir=self.logs_root, task_id=task_id,
+                )
+                if prompt_file_path is not None:
+                    cleanup.callback(prompt_file_path.unlink, missing_ok=True)
+                flags = 0
+                if os.name == "nt":
+                    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+                    with self._mutex:
+                        if task_item.status == "cancelled":
+                            return
+                        proc = subprocess.Popen(
+                            cmd, cwd=work_cwd, env=build_agy_env(), creationflags=flags,
+                            stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                        )
+                        self._running_procs[task_id] = proc
+                    try:
+                        rc = proc.wait(timeout=900)
+                    except subprocess.TimeoutExpired:
+                        _kill_process_tree(proc)
+                        if proc.poll() is None:
+                            proc.kill()
+                        proc.wait()
+                        raise TimeoutError("官方 agy CLI 执行超时（900 秒）")
+
+                stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
+                stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
+                parsed = parse_agy_json_output(stdout_text)
+                if parsed is None:
+                    parsed = parse_agy_json_output(stdout_text + "\n" + stderr_text)
+                payload = parsed or {}
+                sid = str(payload.get("conversation_id") or "").strip()
+                if sid:
+                    with self._mutex:
+                        task_item.session_id = sid
+                        self._session_slot_map[sid] = "agy"
+                usage = payload.get("usage") or {}
+                task_item.in_tokens = int(usage.get("input_tokens") or 0)
+                task_item.out_tokens = int(usage.get("output_tokens") or 0)
+                task_item.summary = str(payload.get("response") or stdout_text.strip() or stderr_text.strip())
+                if "please sign in" in stdout_text.lower() or "please sign in" in stderr_text.lower():
+                    status, error = "failed", "官方 agy CLI 尚未登录，请先在终端运行 `agy` 完成登录。"
+                elif rc:
+                    diagnostic = stderr_text.strip() or task_item.summary
+                    status, error = "failed", f"官方 agy CLI 退出码 {rc}：\n{diagnostic}"
+                elif str(payload.get("status") or "").upper() in ("ERROR", "FAILED"):
+                    status = "failed"
+                    error = str(payload.get("error") or payload.get("response") or "agy 返回错误状态")
+        except Exception as exc:
+            status, error = "failed", str(exc)
+        finally:
+            try:
+                if mode in ("work", "resume"):
+                    audit = self.locks.audit_and_release(task_id)
+                    task_item.changed_files = list(audit.get("changed_files", []))
+                    task_item.boundary_violations = list(audit.get("boundary_violations", []))
+                    if task_item.boundary_violations:
+                        status = "boundary_violation"
+                        error = f"检测到越界修改领地外文件：{', '.join(task_item.boundary_violations)}"
+                    elif audit.get("audit_degraded"):
+                        status = "boundary_violation"
+                        error = audit.get("audit_warning") or "领地审计降级，无法确认全仓领地安全"
+                else:
+                    self.locks.force_release(task_id)
+            except Exception as exc:
+                status, error = "failed", f"领地审计或解锁失败：{exc}"
+                self.locks.force_release(task_id)
+            finally:
+                with self._mutex:
+                    self._running_procs.pop(task_id, None)
+                    if task_item.status != "cancelled":
+                        task_item.status, task_item.error = status, error
+                    task_item.finished_at = time.time()
+                    self._save_state()
+
+    def consult_advisor(
+        self, gate: str, user_goal: str, verified_facts: str = "", option_a: str = "",
+        option_b: str = "", override: bool = False, execute: bool = False, model_id: str = "",
+        workspace_dir: str = "", event_id: str = "",
+    ) -> Dict[str, Any]:
+        if not isinstance(user_goal, str) or not user_goal.strip():
+            return make_error("INVALID_ARGUMENT", "请填写需要顾问把关的目标问题")
+        err = validate_enum(gate, ALLOWED_GATES, "gate")
+        if err:
+            return err
+        if execute:
+            chosen_model = (model_id or str(self.settings.get("advisor_model") or "")).strip()
+            if not chosen_model:
+                return make_error("INVALID_ARGUMENT", "请先在策略页或请示面板选定要使用的顾问模型（例如 Agy Claude）")
+            if not discover_agy_binary():
+                return {"ok": False, "error": "未检测到官方 agy CLI，请先安装 Google Antigravity CLI。"}
+        ws = workspace_dir.strip() or str(self.settings.get("active_workspace_dir") or "").strip()
+        if execute and ws:
+            workspace = resolve_workspace_directory(ws)
+            if workspace is None:
+                return make_error("INVALID_ARGUMENT", f"workspace_dir 无效或目录不存在: '{ws}'")
+            ws = str(workspace)
+        claude = self.get_agy_status(force=False, refresh_if_stale=False).get("claude") or {}
+        percentages = (claude.get("weekly_remaining_pct"), claude.get("five_hour_remaining_pct"))
+        claude_pct = min((pct for pct in percentages if pct is not None), default=None)
+        assessment: Optional[Dict[str, Any]] = None
+        effective_gate = gate
+        if gate == "auto_judge":
+            assessment = assess_advisor_gate(user_goal, verified_facts, option_a, option_b)
+            if not assessment.get("needed") and not override:
+                return {
+                    "ok": True,
+                    "executed": False,
+                    "skipped": True,
+                    "skip_reason": "auto_judge_not_needed",
+                    "assessment": assessment,
+                    "message": str(assessment.get("reason") or "智能自判：常规任务无需消耗顾问配额（勾选强制直请可覆盖）。"),
+                }
+            if assessment.get("needed") and assessment.get("resolved_gate") in ALLOWED_GATES:
+                effective_gate = str(assessment["resolved_gate"])
+        gate_res = self.tribody.reserve_gate(
+            event_id=event_id, gate=effective_gate, reason=user_goal[:120], override=bool(override),
+            advisor_pct=claude_pct, project=ws,
+        )
+        if not gate_res.get("ok"):
+            return gate_res
+        brief = self.tribody.compile_advisor_brief(effective_gate, user_goal, verified_facts, option_a, option_b)
+        if not execute:
+            return {"ok": True, "executed": False, "brief": brief, "gate": gate_res,
+                    "resolved_gate": effective_gate, "assessment": assessment,
+                    "message": (f"{assessment['reason']} 已预留关口并生成简报" if assessment else "已预留顾问关口并生成极简简报")}
+        res = self._start_agy_task(
+            task_id=f"task-{uuid.uuid4().hex[:8]}", title=f"顾问关口·{effective_gate}", prompt=brief,
+            ws_dir=ws, mode="research", chosen_model=chosen_model, owned_list=[],
+            state_doc_path="docs/STATE.md", acceptance_criteria="", resume_session_id="",
+            complexity="medium", changed_files=None, wait=False, shared_baseline=None,
+            raw_prompt_passthrough=True,
+        )
+        ok_msg = (f"{assessment['reason']} 已派发顾问把关" if assessment else "已向顾问模型派发关口简报")
+        return {"ok": res.get("ok", False), "executed": True, "brief": brief, "gate": gate_res,
+                "resolved_gate": effective_gate, "assessment": assessment,
+                "task": res, "message": ok_msg if res.get("ok") else res.get("error", "派发失败")}
 
     def _run_codex_subprocess(
         self,
@@ -600,15 +1329,28 @@ class TaskRunnerMixin:
         acceptance_criteria: str,
         resume_session_id: str,
         review_changed_files: Optional[List[str]] = None,
+        raw_prompt_passthrough: bool = False,
+        complexity: str = "medium",
     ) -> None:
-        out_file = self.logs_root / f"{task_item.task_id}.out.md"
-        err_file = Path(task_item.log_path)
+        temp_work_cwd: Optional[str] = None
+        lock_handled = False
 
         try:
-            if task_item.mode == "check":
+            out_file = self.logs_root / f"{task_item.task_id}.out.md"
+            err_file = Path(task_item.log_path)
+            if raw_prompt_passthrough:
+                final_prompt = raw_prompt
+                sandbox_mode = "read-only"
+                if task_item.workspace_dir:
+                    work_cwd = task_item.workspace_dir
+                else:
+                    temp_work_cwd = tempfile.mkdtemp(prefix="codex_consult_")
+                    work_cwd = temp_work_cwd
+            elif task_item.mode == "check":
                 final_prompt = "只回复这一句: GPT 已接通"
                 sandbox_mode = "read-only"
-                work_cwd = tempfile.mkdtemp(prefix="codex_check_")
+                temp_work_cwd = tempfile.mkdtemp(prefix="codex_check_")
+                work_cwd = temp_work_cwd
             elif task_item.mode == "review":
                 final_prompt = compile_review_prompt(
                     task_item.workspace_dir,
@@ -619,7 +1361,7 @@ class TaskRunnerMixin:
                 sandbox_mode = "read-only"
                 work_cwd = task_item.workspace_dir
             elif task_item.mode == "research":
-                final_prompt = raw_prompt.strip() + "\n\n请附上权威来源链接并用中文总结核心结论（严禁修改本地文件）。"
+                final_prompt = raw_prompt.strip() + _RESEARCH_SUFFIX
                 sandbox_mode = "read-only"
                 work_cwd = task_item.workspace_dir
             elif task_item.mode in ("work", "resume"):
@@ -637,7 +1379,7 @@ class TaskRunnerMixin:
             else:
                 raise ValueError(f"Unsupported task mode: {task_item.mode}")
 
-            is_resume = task_item.mode == "resume" and bool(resume_session_id)
+            is_resume = task_item.mode in ("resume", "research") and bool(resume_session_id)
             cmd: List[str] = [codex_bin, "exec"]
             if is_resume:
                 cmd.extend(["resume", resume_session_id])
@@ -646,10 +1388,7 @@ class TaskRunnerMixin:
                 cmd.extend(["-m", task_item.model])
 
             cmd.extend(["-c", f'model_reasoning_effort="{task_item.reasoning_effort}"'])
-            # Disable unrelated global/slot MCP servers on coding/review workers to prevent
-            # spawning zombie grandchild processes (e.g. academic search MCP) that hold stdio open.
-            if task_item.mode != "research":
-                cmd.extend(_collect_disabled_mcp_overrides(slot.codex_home))
+            cmd.extend(_collect_disabled_mcp_overrides(slot.codex_home, mode=task_item.mode, prompt=raw_prompt))
             if slot.auth_mode != "custom_api":
                 if task_item.service_tier in ("fast", "priority"):
                     cmd.extend(["-c", 'service_tier="fast"'])
@@ -659,17 +1398,26 @@ class TaskRunnerMixin:
             if is_resume:
                 if sandbox_mode == "workspace-write" and platform.system() == "Windows":
                     cmd.append("--dangerously-bypass-approvals-and-sandbox")
-                cmd.extend(["--skip-git-repo-check", "-"])
+                else:
+                    cmd.extend(["-c", 'approval_policy="never"', "-c", f'sandbox_mode="{sandbox_mode}"'])
+                    if platform.system() == "Windows":
+                        cmd.extend(["-c", 'windows.sandbox="unelevated"'])
+                cmd.extend(["--skip-git-repo-check", "-o", str(out_file), "-"])
             elif sandbox_mode == "workspace-write" and platform.system() == "Windows":
                 # On Windows, codex-cli's built-in sandbox falls back to read-only unless bypassed;
                 # file boundaries remain strictly enforced by TerritoryLockManager audit.
                 cmd.extend(["--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", work_cwd, "-o", str(out_file), "-"])
             else:
+                cmd.extend(["-c", 'approval_policy="never"'])
+                if platform.system() == "Windows":
+                    # Avoid triggering interactive elevated Windows sandbox setup prompts
+                    # inside headless `codex exec` workers when user config has sandbox="elevated".
+                    cmd.extend(["-c", 'windows.sandbox="unelevated"'])
                 cmd.extend(["-s", sandbox_mode, "--skip-git-repo-check", "-C", work_cwd, "-o", str(out_file), "-"])
 
             popen_kwargs: Dict[str, Any] = {
                 "cwd": work_cwd if is_resume else None,
-                "env": self._slot_env(slot),
+                "env": {**self._slot_env(slot), "PYTHONUTF8": "1"},
                 "stdin": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
                 "text": True,
@@ -682,6 +1430,15 @@ class TaskRunnerMixin:
                     | getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 )
 
+            override_timeout = getattr(self, "_codex_timeout_sec", None)
+            timeout_val = (
+                float(override_timeout) if override_timeout is not None
+                else _resolve_codex_timeout(task_item.mode, complexity)
+            )
+            hang_idle_seconds = float(getattr(self, "_codex_hang_idle_sec", 18.0))
+            timed_out = False
+            stream_aborted = False
+            stream_error = ""
             with err_file.open("w", encoding="utf-8") as ef:
                 proc = subprocess.Popen(cmd, stdout=ef, **popen_kwargs)
                 with self._mutex:
@@ -695,14 +1452,23 @@ class TaskRunnerMixin:
                             proc.stdin.close()
                         except Exception:
                             pass
-                rc = _wait_subprocess_with_hang_guard(
-                    proc=proc,
-                    out_file=None if is_resume else out_file,
-                    err_file=err_file,
-                    task_item=task_item,
-                    total_timeout=900.0,
-                    hang_idle_seconds=18.0,
-                )
+                try:
+                    rc = _wait_subprocess_with_hang_guard(
+                        proc=proc,
+                        out_file=out_file,
+                        err_file=err_file,
+                        task_item=task_item,
+                        total_timeout=timeout_val,
+                        hang_idle_seconds=hang_idle_seconds,
+                    )
+                except _IrreversibleStreamError as exc:
+                    stream_aborted = True
+                    stream_error = str(exc)
+                    rc = -9
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    rc = -9
+                    _kill_and_wait(proc)
 
             log_text = err_file.read_text(encoding="utf-8", errors="replace") if err_file.exists() else ""
             out_text = out_file.read_text(encoding="utf-8", errors="replace").strip() if out_file.exists() else ""
@@ -714,7 +1480,7 @@ class TaskRunnerMixin:
                 with self._mutex:
                     self._session_slot_map[task_item.session_id] = slot.slot_id
 
-            m_tok = re.search(r"tokens used[:\s]+([\d,]+)", log_text, re.IGNORECASE)
+            m_tok = re.search(r"tokens used[:\s]+(\d[\d,]*)", log_text, re.IGNORECASE)
             est_in = max(120, len(final_prompt) // 3)
             est_out = max(60, len(out_text) // 3)
             if m_tok:
@@ -728,22 +1494,26 @@ class TaskRunnerMixin:
             # Audit territory lock on write tasks
             audit_degraded = False
             audit_warning = ""
+            lock_handled = True
             if task_item.mode in ("work", "resume"):
-                audit = self.locks.audit_and_release(task_item.task_id)
-                task_item.changed_files = list(audit.get("changed_files", []))
-                task_item.boundary_violations = list(audit.get("boundary_violations", []))
-                audit_degraded = bool(audit.get("audit_degraded", False))
-                audit_warning = str(audit.get("audit_warning") or "")
+                try:
+                    audit = self.locks.audit_and_release(task_item.task_id)
+                    task_item.changed_files = list(audit.get("changed_files", []))
+                    task_item.boundary_violations = list(audit.get("boundary_violations", []))
+                    audit_degraded = bool(audit.get("audit_degraded", False))
+                    audit_warning = str(audit.get("audit_warning") or "")
+                except Exception as audit_exc:
+                    audit_degraded = True
+                    audit_warning = f"领地审计异常：{audit_exc}"
+                    try:
+                        self.locks.force_release(task_item.task_id)
+                    except Exception as release_exc:
+                        audit_warning += f"，强制解锁失败：{release_exc}"
             else:
                 self.locks.force_release(task_item.task_id)
 
             if task_item.status == "cancelled":
                 pass
-            elif rc != 0:
-                task_item.status = "failed"
-                tail_lines = "\n".join(log_text.splitlines()[-20:])
-                task_item.error = f"Codex 退出码 {rc}：\n{tail_lines}"
-                task_item.summary = out_text
             elif task_item.boundary_violations:
                 task_item.status = "boundary_violation"
                 task_item.error = f"检测到越界修改领地外文件：{', '.join(task_item.boundary_violations)}"
@@ -752,15 +1522,37 @@ class TaskRunnerMixin:
                 task_item.status = "boundary_violation"
                 task_item.error = audit_warning or "领地审计降级，无法确认全仓领地安全，请人工执行 git status 核查"
                 task_item.summary = out_text
+            elif timed_out or rc != 0:
+                task_item.status = "failed"
+                task_item.summary = out_text
+                tail_lines = "\n".join(log_text.splitlines()[-20:])
+                if stream_aborted:
+                    task_item.error = stream_error
+                elif timed_out:
+                    task_item.error = (
+                        f"Codex 执行超时（{timeout_val:.0f}s），已终止进程树并完成审计"
+                        f"（session_id={task_item.session_id or '无'}, changed_files={len(task_item.changed_files)}）：\n{tail_lines}"
+                    )
+                else:
+                    task_item.error = f"Codex 退出码 {rc}：\n{tail_lines}"
             else:
                 task_item.status = "completed"
                 task_item.summary = out_text or "（任务已完成，无额外文本输出）"
 
+            if task_item.status == "failed" and _is_explicit_gateway_failure(
+                log_text, task_item.error, timed_out, bool(out_text or task_item.changed_files),
+            ):
+                self._mark_slot_gateway_degraded(slot.slot_id, 60.0)
+
         except Exception as exc:
-            self.locks.force_release(task_item.task_id)
-            task_item.status = "failed"
-            task_item.error = str(exc)
+            if task_item.status != "cancelled":
+                task_item.status = "failed"
+                task_item.error = str(exc)
+            if not lock_handled:
+                self.locks.force_release(task_item.task_id)
         finally:
+            if temp_work_cwd:
+                shutil.rmtree(temp_work_cwd, ignore_errors=True)
             task_item.finished_at = time.time()
             with self._mutex:
                 self._running_procs.pop(task_item.task_id, None)
@@ -784,7 +1576,7 @@ class TaskRunnerMixin:
             return make_error("INVALID_ARGUMENT", "tasks 必须为非空任务数组")
         allowed_task_keys = {
             "title", "prompt", "mode", "owned_paths", "acceptance_criteria",
-            "slot_id", "complexity", "resume_session_id",
+            "slot_id", "complexity", "resume_session_id", "gate", "override",
         }
         for idx, spec in enumerate(tasks):
             err = validate_known_keys(spec, allowed_task_keys, f"tasks[{idx}]")
@@ -793,11 +1585,13 @@ class TaskRunnerMixin:
             owned = spec.get("owned_paths")
             if owned is not None and (not isinstance(owned, list) or not all(isinstance(p, str) for p in owned)):
                 return make_error("INVALID_ARGUMENT", f"tasks[{idx}].owned_paths 必须为字符串数组")
+            if "override" in spec and not isinstance(spec["override"], bool):
+                return make_error("INVALID_ARGUMENT", f"tasks[{idx}].override 必须为布尔值")
 
         if (
             isinstance(workspace_dir, str)
             and not workspace_dir.strip()
-            and all(spec.get("mode") == "check" for spec in tasks)
+            and all(spec.get("mode") in ("check", "consult") for spec in tasks)
         ):
             ws_dir = ""
         else:
@@ -851,6 +1645,8 @@ class TaskRunnerMixin:
                 complexity=str(spec.get("complexity") or "medium"),
                 wait=False,
                 shared_baseline=batch_baseline,
+                gate=spec.get("gate", "") if "gate" in spec else "",
+                override=spec.get("override", False) if "override" in spec else False,
             )
             results.append(res)
             if res.get("ok") and res.get("async") and res.get("task_id"):
@@ -871,6 +1667,13 @@ class TaskRunnerMixin:
             "wait_command": wait_cmd,
             "wait_any_command": wait_any_cmd,
         }
+        batch_split_warnings: List[str] = []
+        for idx, res in enumerate(results, start=1):
+            title_tag = str(tasks[idx - 1].get("title") or f"任务#{idx}").strip()
+            for warn in res.get("split_warnings") or []:
+                batch_split_warnings.append(f"[{title_tag}] {warn}")
+        if batch_split_warnings:
+            dispatch_metadata["split_warnings"] = batch_split_warnings
         if ws_dir:
             _, active_chars = extract_relevant_state_sections(ws_dir, state_doc_path)
             bloat_warn = check_state_bloat(active_chars)
@@ -923,7 +1726,7 @@ class TaskRunnerMixin:
             else:
                 iqc_tip = f"所有工蜂已返回结果。请总指挥立即调用 `codex_review_changes`（路由至 {rev_m + '-' + rev_sid if rev_sid and rev_m else '默认终审模型'}）或委派只读 `iqc-auditor` 对照 STATE.md 巡检，通过后由总指挥唯一更新 STATE.md。"
             return {
-                "ok": all(t["status"] == "completed" for t in final_tasks) and len(final_tasks) == len(tasks),
+                "ok": all(r.get("ok") for r in results) and all(t["status"] == "completed" for t in final_tasks) and len(final_tasks) == len(started_ids),
                 "still_running": False,
                 "codex_enabled": bool(self.settings.get("codex_enabled", True)),
                 "dispatched_count": len(tasks),
@@ -991,7 +1794,9 @@ class TaskRunnerMixin:
                 _kill_process_tree(proc)
             except Exception:
                 pass
-        self.locks.force_release(task_id)
+        # Agy owns its lock through process exit and the worker's final audit.
+        if not item or item.engine != "agy":
+            self.locks.force_release(task_id)
         self._save_state()
         return {"ok": True, "task_id": task_id}
 

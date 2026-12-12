@@ -23,7 +23,71 @@
       : "未查询";
   }
 
-  function renderSlots(slots) {
+  function fmtResetCountdown(isoStr) {
+    if (!isoStr) return "—";
+    if (!/^\d{4}-\d{2}-\d{2}T/.test(isoStr)) return isoStr;
+    const reset = Date.parse(isoStr);
+    if (!Number.isFinite(reset)) return "—";
+    const minutes = Math.max(0, Math.ceil((reset - Date.now()) / 60000));
+    const hours = Math.floor(minutes / 60);
+    if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+    return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+  }
+
+  function renderTribodyQuotaStrip(snap) {
+    const tb = snap.tribody || {};
+    const qs = tb.quotas || {};
+    const rt = tb.routing || {};
+    const gates = tb.gates || {};
+    document.getElementById("triRoutingText").textContent = rt.summary || "等待同步三体真实额度...";
+    const badge = document.getElementById("triRoutingBadge");
+    badge.textContent = (rt.tier || "sync").toUpperCase();
+    badge.classList.toggle("pill-green", rt.tier === "standard_3track");
+    badge.classList.toggle("pill-amber", ["executor_recovery", "hub_thin", "advisor_breaker"].includes(rt.tier));
+
+    const hub = qs.hub || {};
+    const executor = qs.executor || {};
+    const advisor = qs.advisor || {};
+    const pctText = pct => Number.isFinite(pct) ? `${Math.round(pct)}%` : "--%";
+    const agyHint = q => {
+      if (q.status === "unauthenticated") return "未登录 agy，请终端运行 agy 登录";
+      if (q.status === "unavailable") return "未检测到 agy CLI";
+      return "";
+    };
+    const windows = q => `5h ${pctText(q.five_hour_remaining_pct)} · 周 ${pctText(q.weekly_remaining_pct)}`;
+    const rings = [
+      { role: "Hub", name: "Gemini", quota: hub, hint: agyHint(hub),
+        detail: windows(hub), foot: `重置 ${fmtResetCountdown(hub.resets_at)}` },
+      { role: "Executor", name: "施工蜂群", quota: executor,
+        detail: `槽位 ${executor.connected_slots ?? "--"}/${executor.total_slots ?? "--"} · 活跃 ${executor.active_tasks ?? "--"}`,
+        foot: executor.remaining_pct == null ? "API 按量 / 待刷新"
+          : `周余量 ${pctText(executor.remaining_pct)} · 重置 ${fmtResetCountdown(executor.resets_at)}` },
+      { role: "Advisor", name: "Claude", quota: advisor, hint: agyHint(advisor),
+        detail: windows(advisor), foot: `关口余 ${gates.remaining ?? "--"}/${gates.limit ?? "--"} (${gates.window_hours || 5}h)` }
+    ];
+    const readings = document.querySelectorAll("#triPillBtn .tri-reading");
+    const cards = rings.map(({ role, name, quota, hint, detail, foot }, i) => {
+      const pct = hint ? null : quota.remaining_pct;
+      const known = Number.isFinite(pct);
+      const label = pctText(pct);
+      const offset = 131.95 * (1 - (known ? pct : 0) / 100);
+      readings[i].textContent = label;
+      readings[i].setAttribute("aria-label", `${role} 额度 ${label}`);
+      return `<div class="tri-ring-card">
+        <svg viewBox="0 0 52 52" aria-hidden="true">
+          <circle cx="26" cy="26" r="21" />
+          <circle cx="26" cy="26" r="21" transform="rotate(-90 26 26)" stroke-dasharray="131.95" stroke-dashoffset="${offset}"${known && pct > 0 ? "" : ' visibility="hidden"'} />
+          <text x="26" y="29" text-anchor="middle" font-size="11" font-weight="700">${label}</text>
+        </svg>
+        <div><strong>${role} · ${name}</strong><div class="card-meta">${esc(hint || detail)}</div>
+          ${hint ? "" : `<div class="card-meta">${esc(foot)}</div>`}</div>
+      </div>`;
+    }).join("");
+    document.getElementById("triRingsGrid").innerHTML = cards;
+    document.getElementById("triPopoverRings").innerHTML = cards;
+  }
+
+  function renderSlots(slots, agyStatus = latestSnapshot?.agy_status) {
     const slotsEl = document.getElementById("slotsContainer");
     const slotSelect = document.getElementById("directSlotSelect");
     const prevSel = slotSelect.value;
@@ -48,12 +112,17 @@
         opt.textContent = `${s.display_name} (${s.plan_type || "API"}${s.api_model ? " · " + s.api_model : ""} · ${balanceSummary}${s.logged_in && s.balance_low ? " · 余额偏低" : ""})`;
       } else {
         opt.textContent = s.logged_in
-          ? `${s.display_name} (${s.weekly_remaining_pct}% 剩余)`
+          ? `${s.display_name} (${s.api_model ? s.api_model + " · " : ""}${s.weekly_remaining_pct}% 剩余)`
           : `${s.display_name} (未登录)`;
       }
       slotSelect.appendChild(opt);
     }
-    if (slots.some(slot => slot.slot_id === prevSel)) slotSelect.value = prevSel;
+    const agyOpt = document.createElement("option");
+    agyOpt.value = "agy";
+    const agyLabel = agyStatus?.logged_in ? `${agyStatus.models?.length ?? 0} 个模型` : "未登录 agy";
+    agyOpt.textContent = `Antigravity CLI · 本机 Agy 额度 (${agyLabel})`;
+    slotSelect.appendChild(agyOpt);
+    if (prevSel === "agy" || slots.some(slot => slot.slot_id === prevSel)) slotSelect.value = prevSel;
     slotsEl.innerHTML = slots.map(renderSlotCard).join("");
   }
 
@@ -115,14 +184,15 @@
       const modelsCnt = (s.available_models || []).length;
       quotaLine = `端点 <span class="code-chip">${esc(s.api_base_url || "https://api.openai.com/v1")}</span> · Key <span class="code-chip">${esc(s.api_key_masked || "未设置")}</span> · 可用模型 <strong>${modelsCnt}</strong> 个${isLoggedIn ? " · API 按量计费" : ""} · ${balancePart} · 查询于 ${esc(checkedTimeStr)}${s.last_error ? ` · <span style="color:var(--red-text);">异常：${esc(s.last_error)}</span>` : ""}`;
     } else {
+      const oauthModelsCnt = (s.available_models || []).length;
       quotaLine = isLoggedIn
-        ? `${esc(s.email || s.codex_home)} · 周配额剩余 <strong>${rem}%</strong> (已用 ${used}%) · 重置 ${esc(s.weekly_resets_at || "未知")}`
+        ? `${esc(s.email || s.codex_home)} · 可用模型 <strong>${oauthModelsCnt}</strong> 个 · 周配额剩余 <strong>${rem}%</strong> (已用 ${used}%) · 重置 ${esc(s.weekly_resets_at || "未知")}`
         : `尚未登录 ChatGPT / Codex 账号 · 目录 <span class="code-chip">${esc(s.codex_home)}</span>`;
     }
     const barWidth = isApiSlot ? apiBarPct : Math.max(0, Math.min(100, rem));
     const sessTot = Number(s.session_in_tokens || 0) + Number(s.session_out_tokens || 0);
     const pendingUrl = (!isApiSlot && !isLoggedIn) ? (s.pending_auth_url || "") : "";
-    const apiModelList = Array.from(new Set([s.api_model, ...(s.available_models || [])].filter(Boolean)));
+    const apiModelList = Array.from(new Set([s.api_model, ...(s.available_models || [])].filter(m => m && m !== "cli-default")));
     const apiModelBarHtml = isApiSlot ? `
       <div class="api-model-bar">
         <label class="card-meta" for="slot-model-${esc(s.slot_id)}">默认模型</label>
@@ -134,7 +204,16 @@
         <button class="btn-sm" data-slot-act="fetch_models" data-sid="${esc(s.slot_id)}">刷新模型</button>
         <button class="btn-sm" data-edit-api-slot="${esc(s.slot_id)}">编辑配置</button>
       </div>
-    ` : "";
+    ` : (isLoggedIn ? `
+      <div class="api-model-bar">
+        <label class="card-meta" for="slot-model-${esc(s.slot_id)}">默认模型</label>
+        <select id="slot-model-${esc(s.slot_id)}" data-slot-model-select="${esc(s.slot_id)}">
+          <option value="cli-default" ${!s.api_model || s.api_model === "cli-default" ? "selected" : ""}>跟随 CLI 默认${apiModelList.length ? "" : "（点右侧刷新模型）"}</option>
+          ${apiModelList.map(m => `<option value="${esc(m)}" ${m === s.api_model ? "selected" : ""}>${esc(m)}</option>`).join("")}
+        </select>
+        <button class="btn-sm" data-slot-act="fetch_models" data-sid="${esc(s.slot_id)}">刷新模型</button>
+      </div>
+    ` : "");
 
     const oauthBoxHtml = pendingUrl ? `
       <div class="oauth-link-box">
@@ -352,6 +431,9 @@
     if (act === "login_link" || act === "login") {
       btn.disabled = true;
       btn.textContent = "生成链接中...";
+    } else if (act === "fetch_models" || act === "refresh") {
+      btn.disabled = true;
+      btn.textContent = act === "fetch_models" ? "刷新模型中..." : "刷新中...";
     }
     try {
       const snap = await callServerTool("app_manage_slot", { action: act, slot_id: sid });
@@ -364,7 +446,9 @@
       }
     } finally {
       btn.disabled = false;
-      if (act === "login_link" || act === "login") btn.innerHTML = originalContent;
+      if (act === "login_link" || act === "login" || act === "fetch_models" || act === "refresh") {
+        btn.innerHTML = originalContent;
+      }
     }
   });
 

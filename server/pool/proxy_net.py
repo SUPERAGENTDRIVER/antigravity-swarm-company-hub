@@ -402,6 +402,10 @@ class ApiSlotMixin:
             slot = self.slots.get(slot_id)
             if not slot:
                 return {"ok": False, "error": f"槽位不存在: {slot_id}"}
+            if m == "cli-default" and slot.auth_mode not in ("openai_api", "custom_api"):
+                slot.api_model = ""
+                self._save_state()
+                return {"ok": True, "message": f"槽位 '{slot.display_name}' 已恢复跟随 CLI 默认模型"}
             slot.api_model = m
             if m not in slot.available_models:
                 slot.available_models = [m] + list(slot.available_models)

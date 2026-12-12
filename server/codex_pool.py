@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
 from config import validate_known_keys, make_error
+from advisor_gate import AdvisorGateStore
+from pool.agy_cli import AgyCliMixin, discover_agy_binary
 from pool.billing import BillingMixin
 from pool.codex_cli import CodexCliMixin, discover_codex_binary
-from pool.models import DEFAULT_OPENAI_API_BASE, SLOT_ID_RE, AccountSlot, SwarmTaskItem
+from pool.models import ALLOWED_REASONING_EFFORTS, DEFAULT_OPENAI_API_BASE, SLOT_ID_RE, AccountSlot, SwarmTaskItem
 from pool.oauth_flow import OAuthFlowMixin
 from pool.proxy_net import ApiSlotMixin
 from pool.task_runner import TaskRunnerMixin
@@ -34,11 +36,13 @@ __all__ = [
     "AccountSlot",
     "SwarmTaskItem",
     "discover_codex_binary",
+    "discover_agy_binary",
     "CodexSwarmPool",
 ]
 
 
 class CodexSwarmPool(
+    AgyCliMixin,
     ApiSlotMixin,
     CodexCliMixin,
     OAuthFlowMixin,
@@ -54,6 +58,7 @@ class CodexSwarmPool(
         self.logs_root = self.data_dir / "task_logs"
         self.state_file = self.data_dir / "pool_state.json"
         self.locks = TerritoryLockManager(self.data_dir / "territory_locks.json")
+        self.tribody = AdvisorGateStore(self.data_dir / "tribody_state.json")
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.slots_root.mkdir(parents=True, exist_ok=True)
@@ -78,10 +83,10 @@ class CodexSwarmPool(
             "service_tier": "fast",  # "fast" (priority) | "ultrafast" | "default"
             "work_model": "gpt-6.2-astra",
             "work_slot_id": "",  # Optional pinned slot for work tasks (e.g. "sidruneai")
-            "work_reasoning_effort": "auto",  # "auto" | "low" | "medium" | "high" | "xhigh"
+            "work_reasoning_effort": "auto",  # "auto" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
             "review_model": "gemini-inherit",
             "review_slot_id": "antigravity",  # "antigravity" = Gemini native iqc-auditor; "" or slot_id = external Codex/API reviewer
-            "review_reasoning_effort": "auto",  # "auto" | "low" | "medium" | "high" | "xhigh"
+            "review_reasoning_effort": "auto",  # "auto" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
             "use_cli_default_model": True,  # Safe default if custom slug isn't in user's account cache
             "max_parallel_workers": 0,  # 0 = unlimited; >0 = cap concurrent dispatched tasks per batch
             "allow_nested_subagents": False,  # False = flat 2-tier swarm; True = allow workers to spawn nested sub-agents inside their territory
@@ -91,6 +96,10 @@ class CodexSwarmPool(
             "state_doc_path": "docs/STATE.md",
             "inject_guardrails": True,
             "min_reserve_quota_pct": 3.0,
+            "advisor_slot_id": "",
+            "advisor_model": "",
+            "auto_advisor_enabled": True,
+            "must_consult_projects": [],
         }
 
         self.slots: Dict[str, AccountSlot] = {}
@@ -267,11 +276,11 @@ class CodexSwarmPool(
                 return err
             bool_keys = {
                 "codex_enabled", "use_cli_default_model", "allow_nested_subagents",
-                "require_state_doc", "inject_guardrails",
+                "require_state_doc", "inject_guardrails", "auto_advisor_enabled",
             }
             string_keys = {
                 "work_model", "work_slot_id", "review_model", "review_slot_id",
-                "active_workspace_dir", "state_doc_path",
+                "active_workspace_dir", "state_doc_path", "advisor_slot_id", "advisor_model",
             }
             validated_patch = dict(patch)
             for key, value in patch.items():
@@ -292,11 +301,18 @@ class CodexSwarmPool(
                     not isinstance(value, list) or not all(isinstance(item, str) for item in value)
                 ):
                     return make_error("INVALID_ARGUMENT", "recent_workspaces 必须为字符串列表")
+                if key == "must_consult_projects" and (
+                    not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+                ):
+                    return make_error("INVALID_ARGUMENT", "must_consult_projects 必须为字符串列表")
             if "service_tier" in patch and patch["service_tier"] not in ("fast", "ultrafast", "default"):
                 return make_error("INVALID_ARGUMENT", "service_tier 必须为 fast、ultrafast 或 default")
             for key in ("work_reasoning_effort", "review_reasoning_effort"):
-                if key in patch and patch[key] not in ("auto", "low", "medium", "high", "xhigh"):
-                    return make_error("INVALID_ARGUMENT", f"{key} 必须为 auto、low、medium、high 或 xhigh")
+                if key in patch and patch[key] not in ALLOWED_REASONING_EFFORTS:
+                    return make_error(
+                        "INVALID_ARGUMENT",
+                        f"{key} 必须为 {'、'.join(ALLOWED_REASONING_EFFORTS)} 之一",
+                    )
             if "recent_workspaces" in patch:
                 recent = []
                 seen = set()
@@ -312,6 +328,23 @@ class CodexSwarmPool(
                     if len(recent) == 10:
                         break
                 validated_patch["recent_workspaces"] = recent
+            if "must_consult_projects" in patch:
+                projects = []
+                seen_projects = set()
+                for item in patch["must_consult_projects"]:
+                    project = item.strip()
+                    key = project.casefold()
+                    if not project or key in seen_projects:
+                        continue
+                    seen_projects.add(key)
+                    projects.append(project)
+                    if len(projects) == 20:
+                        break
+                validated_patch["must_consult_projects"] = projects
             self.settings.update(validated_patch)
             self._save_state()
             return {"ok": True, "settings": dict(self.settings)}
+
+    def refresh_all_slots(self) -> Dict[str, Any]:
+        self.refresh_agy_status_async(force=True)
+        return super().refresh_all_slots()

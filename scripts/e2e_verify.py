@@ -90,7 +90,7 @@ def isolated(temp):
                APPDATA=str(home / "appdata"), TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp),
                XDG_CONFIG_HOME=str(home), XDG_CACHE_HOME=str(home), GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
-               NO_PROXY="*", CODEX_BIN=sys.executable)
+               NO_PROXY="*", CODEX_BIN=sys.executable, SWARM_AGY_BIN=sys.executable)
     # The built-in slot probes "codex login status" at boot. Point it at the
     # interpreter in an empty cwd so it cannot start a live account client.
     old_cwd = Path.cwd()
@@ -112,7 +112,7 @@ def isolated(temp):
 class Stdio:
     """Multiplex replies by id while answering server-initiated roots/list."""
 
-    def __init__(self):
+    def __init__(self, env=None):
         self.pending = {}
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
@@ -122,7 +122,7 @@ class Stdio:
         self.catalog = []
         self.start = time.perf_counter()
         self.proc = subprocess.Popen([sys.executable, "-B", str(SERVER / "mcp_server.py")],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -243,7 +243,7 @@ def t1(r, rpc):
 
 def t2(r, rpc, ws):
     names = [t["name"] for t in rpc.catalog]
-    r.check("T2 14 distinct tools", len(set(names)) == len(names) == 14)
+    r.check("T2 15 distinct tools", len(set(names)) == len(names) == 15)
 
     def rejected(label, name, args, code=True):
         res = rpc.call(name, **args)
@@ -268,6 +268,7 @@ def t2(r, rpc, ws):
     for name, args in [
         ("app_run_direct_task", {"payload": {"bogus": 1}}),
         ("app_run_direct_task", {"payload": {"mode": "bogus"}}),
+        ("app_run_direct_task", {"payload": {"mode": "check", "wait": "false"}}),
         ("open_swarm_console", {"state_action": "bogus"}),
         ("open_swarm_console", {"service_tier": "bogus"}),
         ("app_save_api_slot", {"auth_mode": "bogus", "slot_id": "test"}),
@@ -290,8 +291,23 @@ def t2(r, rpc, ws):
             "action": "acquire", "task_id": "nonexistent", "workspace_dir": missing_workspace,
             "owned_paths": ["fixture.txt"],
         }),
+        ("transcript empty target_id", "app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": ""}),
+        ("transcript non-str target_id", "app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": 123}),
+        ("transcript negative offset", "app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": "t1", "offset": -1}),
+        ("transcript bool offset", "app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": "t1", "offset": True}),
+        ("transcript zero max_bytes", "app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": "t1", "max_bytes": 0}),
+        ("transcript huge max_bytes", "app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": "t1", "max_bytes": 524289}),
+        ("transcript bool max_bytes", "app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": "t1", "max_bytes": False}),
+        ("cancel_task rejects offset", "app_manage_task_or_lock", {"action": "cancel_task", "target_id": "t1", "offset": 0}),
     ]:
         rejected(label, name, args)
+    missing_tr = rpc.call("app_manage_task_or_lock", action="get_task_transcript", target_id="task-does-not-exist")
+    r.check("T2 get_task_transcript nonexistent task returns NOT_FOUND",
+            missing_tr.get("isError") is True and error_code(missing_tr) == "NOT_FOUND")
+    for label, bad_args in (("array", []), ("empty string", ""), ("non-object string", "bad")):
+        res, _ = rpc.request("tools/call", {"name": "open_swarm_console", "arguments": bad_args}).result(timeout=15)
+        r.check(f"T2 reject non-object arguments ({label})", res.get("isError") is True and
+                error_code(res) == "INVALID_ARGUMENT")
 
 
 def until(fn, ready, timeout=5):
@@ -522,8 +538,12 @@ def t5(r, rpc, ws):
     doc.write_text(ledger, encoding="utf-8")
     instructions = "<instructions>Check widgets</instructions>"
     compiled = compile_worker_prompt(instructions, ["left.txt"], str(ws))
+    compiled_nested = compile_worker_prompt("Implement feature", ["left.txt"], str(ws), allow_nested_subagents=True)
     r.check("T5 instructions-only prompt preserved once",
             compiled.count("<instructions>") == 1 and instructions in compiled)
+    r.check("T5 anti-stall 2-round cap and no heavy self-test guardrails",
+            all(tok in text for text in (compiled, compiled_nested) for tok in (
+                "[BLOCKED_BY_TEST]", "最多允许定位修补 2 轮", "严禁超纲自行拼装脚本复刻全套项目打包一致性校验")))
     body = ("# Role & Objective\nImplement widgets\n<territory_lock>old</territory_lock>\n"
             "<instructions>Check widgets</instructions>\n<output_contract>Report</output_contract>")
     rpc.ok("app_update_settings", settings={"codex_enabled": False})
@@ -602,6 +622,23 @@ def t5(r, rpc, ws):
     r.check("T5 out-of-territory change", res["isError"] is True and audit["released"] is True
             and audit["boundary_violations"] == ["outside.txt"] and audit["changed_files"] == ["outside.txt"]
             and not rpc.dashboard()["locks"])
+    (ws / "sub_pkg").mkdir()
+    warn_reply = rpc.call("dispatch_swarm_tasks", workspace_dir=str(ws), tasks=[
+        {"title": "five-files", "prompt": "p", "mode": "work", "owned_paths": ["f1.py", "f2.py", "f3.py", "f4.py", "f5.py"]},
+        {"title": "dir-territory", "prompt": "p", "mode": "work", "owned_paths": ["sub_pkg"]},
+        {"title": "four-med", "prompt": "p", "mode": "work", "owned_paths": ["m1.py", "m2.py", "m3.py", "m4.py"], "complexity": "medium"},
+        {"title": "four-high-clean", "prompt": "p", "mode": "work", "owned_paths": ["h1.py", "h2.py", "h3.py", "h4.py"], "complexity": "high"},
+    ])
+    warn_sc = warn_reply.get("structuredContent", {})
+    adms = warn_sc.get("admissions", [])
+    r.check("T5 non-blocking split_warnings without override",
+            warn_reply.get("isError") is False and warn_sc.get("ok") is True and len(adms) == 4
+            and bool(warn_sc.get("split_warnings"))
+            and any("> 4" in w for w in adms[0].get("split_warnings", []))
+            and any("目录级宽泛领地" in w and "sub_pkg" in w for w in adms[1].get("split_warnings", []))
+            and any("420s/660s" in w for w in adms[2].get("split_warnings", []))
+            and "split_warnings" not in adms[3], warn_sc)
+    rpc.ok("app_manage_task_or_lock", action="clear_locks")
 
 
 def stale(r):
@@ -610,6 +647,28 @@ def stale(r):
         meta = config.get_server_runtime_meta(force_refresh=True)
     r.check("T5 stale server process", meta["stale_process"] is True and
             meta["latest_code_mtime"] > meta["boot_code_mtime"])
+    with tempfile.TemporaryDirectory(prefix="swarm_meta_decouple_") as td:
+        fake_root = Path(td)
+        (fake_root / "server").mkdir()
+        (fake_root / "ui").mkdir()
+        py_file = fake_root / "server/app.py"
+        ui_file = fake_root / "ui/console.html"
+        py_file.write_text("x = 1\n", encoding="utf-8")
+        ui_file.write_text("<html></html>\n", encoding="utf-8")
+        t0 = 1_700_000_000.0
+        os.utime(py_file, (t0, t0))
+        os.utime(ui_file, (t0, t0))
+        with patch.object(config, "PLUGIN_ROOT", fake_root), patch.object(config, "BOOT_CODE_MTIME", t0):
+            meta0 = config.get_server_runtime_meta(force_refresh=True)
+            os.utime(ui_file, (t0 + 15.0, t0 + 15.0))
+            meta_ui = config.get_server_runtime_meta(force_refresh=True)
+            os.utime(py_file, (t0 + 30.0, t0 + 30.0))
+            meta_py = config.get_server_runtime_meta(force_refresh=True)
+        r.check("T5 UI bundle update does not trigger backend stale_process",
+                meta0["stale_process"] is False and meta_ui["stale_process"] is False
+                and meta_ui["stale_backend"] is False and meta_ui["ui_mtime"] >= t0 + 14.5
+                and meta_py["stale_process"] is True and meta_py["stale_backend"] is True,
+                (meta0, meta_ui, meta_py))
 
 
 class Document(HTMLParser):
@@ -656,6 +715,10 @@ def t6(r, temp):
     sources = [p for p in src.rglob("*") if p.is_file()]
     r.check("T6 bundle exists and up to date", bundle.is_file() and
             bundle.stat().st_mtime_ns >= max(p.stat().st_mtime_ns for p in sources))
+    orbit_source = src / "js/orbit_view.js"
+    drawer_source = src / "js/task_drawer.js"
+    r.check("T6 orbit and drawer sources included in source scan",
+            orbit_source.is_file() and orbit_source in sources and drawer_source.is_file() and drawer_source in sources)
     html = bundle.read_bytes()
     manifest = ROOT / "plugin.json"
     manifest_data = json.loads(manifest.read_text(encoding="utf-8-sig"))
@@ -691,6 +754,36 @@ def t6(r, temp):
     r.check("T6 F4 strategy save", "app_update_settings" in save and "codex_enabled" not in save)
     switch = handler_body(strategy, "codexEnabledChk")
     r.check("T6 F4 switch persists directly", "codex_enabled" in switch and "app_update_settings" in switch)
+    r.check("T6 F4 single codex switch only", "quickToggleEngineBtn" not in dom.ids and "quickToggleEngineBtn" not in js)
+    r.check("T6 F4 real review models and 4 iqc-auditor tiers",
+            "Gemini Pro (Antigravity 高配只读 IQC)" not in js
+            and "antigravity::gemini-inherit" in js
+            and "antigravity::gemini-pro" in js
+            and "antigravity::gemini-flash" in js
+            and "antigravity::gemini-flash-lite" in js
+            and "lastModelOptionsKey" in js)
+    refresh_models_btn = handler_body(strategy, "refreshStrategyModelsBtn")
+    r.check("T6 F4 strategy refresh models button",
+            "refreshStrategyModelsBtn" in dom.ids and "app_refresh_all" in refresh_models_btn)
+    html_text = html.decode("utf-8-sig")
+    r.check("T6 F4 reasoning effort includes max ultra persistent",
+            all(f'value="{lvl}"' in html_text for lvl in ("max", "ultra", "persistent")))
+    r.check("T6 F4 advisor gate includes auto_judge", 'value="auto_judge"' in html_text)
+    drawer_ids = (
+        "taskTranscriptDrawer", "taskTranscriptBackdrop", "transcriptStatusPill", "transcriptElapsedText",
+        "transcriptCancelBtn", "transcriptCloseBtn", "transcriptDrawerTitle", "transcriptMetaLine",
+        "transcriptTaskSwitcher", "transcriptModeChatBtn", "transcriptModeRawBtn", "transcriptAutoScrollChk",
+        "transcriptScrollWrap", "transcriptChatList", "transcriptRawPre", "transcriptFooterHint",
+    )
+    r.check("T6 transcript drawer DOM IDs and 3 entry points",
+            all(did in dom.ids for did in drawer_ids)
+            and "data-task-transcript" in (src / "js/live_bar.js").read_text(encoding="utf-8-sig")
+            and "data-task-transcript" in (src / "js/ledger_monitor.js").read_text(encoding="utf-8-sig")
+            and "data-orbit-transcript" in (src / "js/orbit_view.js").read_text(encoding="utf-8-sig")
+            and 'action === "get_task_transcript"' in (src / "js/transport.js").read_text(encoding="utf-8-sig"))
+    r.check("T6 frontend decoupled ui_mtime banner prompt",
+            "initialUiMtime" in html_text and "ui_mtime" in html_text
+            and "前端面板静态产物已更新，刷新或重新打开控制台即可加载最新界面，无需重载后端插件。" in html_text)
     for button in ("letGeminiDispatchBtn", "scanAndInitStateBtn", "resumeByStateBtn"):
         block = handler_body(js, button)
         gate = re.search(r"await\s+ensureWorkspaceForAction\(\)\s*;\s*if\s*\(!ready\)\s*return", block)
@@ -700,6 +793,900 @@ def t6(r, temp):
     for i, script in enumerate(dom.scripts, 1):
         checked = subprocess.run(["node", "--check"], input=script.encode(), capture_output=True, timeout=10)
         r.check(f"T6 node --check inline {i}", checked.returncode == 0, checked.stderr.decode(errors="replace"))
+
+
+def agy_stub(temp, logged_in=True):
+    """Create an isolated cross-platform fake agy executable."""
+    script = temp / "agy_stub.py"
+    source = r'''import json, os, pathlib, sys
+if any(os.environ.get(key) for key in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY")):
+    print("SSH environment leaked", file=sys.stderr)
+    sys.exit(17)
+args = sys.argv[1:]
+if args == ["models"]:
+    if __LOGIN__:
+        print("claude-opus-5-5-high\tClaude Opus 5.5 (High)")
+        print("gemini-4-neon-high\tGemini 4 Neon (High)")
+    else:
+        print("Error: Please sign in", file=sys.stderr)
+        sys.exit(1)
+elif args[:1] == ["usage"]:
+    if not __LOGIN__:
+        print("Error: Please sign in", file=sys.stderr)
+        sys.exit(1)
+    print("warning: usage snapshot")
+    print(json.dumps({"status":"SUCCESS","command":{"data":{"groups":[
+      {"name":"gemini","buckets":[{"id":"gemini-5h","remaining_fraction":0.95},{"id":"gemini-weekly","remaining_fraction":0.68}]},
+      {"name":"claude","buckets":[{"id":"3p-5h","remaining_fraction":1.0,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-weekly","remaining_fraction":0.42}]}
+    ]}}}))
+elif any(arg.startswith("--print=") for arg in args):
+    with open(os.environ["AGY_INVOCATIONS"], "a", encoding="utf-8") as log:
+        log.write(json.dumps(args) + "\n")
+    prompt = next(arg[8:] for arg in args if arg.startswith("--print="))
+    mode = args[args.index("--mode") + 1] if "--mode" in args else ""
+    if mode == "accept-edits":
+        pathlib.Path("agy-owned.txt").write_text("written by isolated agy stub", encoding="utf-8")
+    print(json.dumps({"conversation_id":"agy-e2e-session","status":"SUCCESS",
+      "response":"Stub completed: " + prompt[:40],"usage":{"input_tokens":123,"output_tokens":45}}))
+else:
+    print("unsupported invocation", file=sys.stderr)
+    sys.exit(2)
+'''.replace("__LOGIN__", "True" if logged_in else "False")
+    script.write_text(source, encoding="utf-8")
+    return str(script)
+
+
+def error_code(reply):
+    payload = reply.get("structuredContent", {})
+    operation = payload.get("operation", payload)
+    return operation.get("error_code")
+
+
+def t7_t8(r, temp):
+    script = agy_stub(temp, logged_in=True)
+    env = os.environ.copy()
+    env.update(SWARM_AGY_BIN=script, SSH_CLIENT="1.2.3.4 1 2",
+               SSH_CONNECTION="1.2.3.4 1 5.6.7.8 22", SSH_TTY="/dev/pts/0",
+               SWARM_DATA_DIR=str(temp / "agy-data"),
+               AGY_INVOCATIONS=str(temp / "agy-invocations.jsonl"))
+    rpc = Stdio(env=env)
+    try:
+        rpc.request("initialize", {
+            "protocolVersion": "2025-06-18", "clientInfo": {"name": "e2e", "version": "1"},
+            "capabilities": {"roots": {"listChanged": True}, "extensions": {"io.modelcontextprotocol/ui": {}}},
+        }).result(timeout=20)
+        rpc.send({"method": "notifications/initialized"})
+        _t7_t8_body(r, rpc, temp)
+    finally:
+        rpc.close()
+
+
+def _t7_t8_body(r, rpc, temp):
+    tools, _ = rpc.request("tools/list", {}).result(timeout=15)
+    catalog = tools["tools"]
+    visible = [tool for tool in catalog if "model" in tool.get("_meta", {}).get("ui", {}).get("visibility", ["model", "app"])]
+    app_tools = [tool for tool in catalog if "app" in tool.get("_meta", {}).get("ui", {}).get("visibility", [])]
+    r.check("T7 five model tools and ten app tools", len(visible) == 5 and
+            len(app_tools) == 10 and any(tool["name"] == "app_manage_tribody" for tool in app_tools))
+
+    refreshed = rpc.call("app_manage_tribody", action="refresh_agy")
+    snap = refreshed["structuredContent"]
+    agy = snap.get("agy_status", {})
+    r.check("T7 agy refresh and normalized quota", refreshed.get("isError") is False and
+            agy.get("logged_in") is True and agy.get("claude", {}).get("five_hour_resets_at") == "" and
+            any(item.get("value") == "agy::claude-opus-5-5-high" for item in snap.get("model_options", [])) and
+            snap.get("tribody", {}).get("quotas", {}).get("advisor", {}).get("weekly_remaining_pct") == 42.0 and
+            len(snap.get("tribody", {}).get("orbit", {}).get("nodes", [])) == 3)
+
+    settings = rpc.call("app_update_settings", settings={
+        "work_slot_id": "agy", "work_model": "claude-opus-5-5-high",
+        "review_slot_id": "agy", "review_model": "claude-opus-5-5-high",
+        "advisor_slot_id": "agy", "advisor_model": "claude-opus-5-5-high",
+    })
+    saved = settings["structuredContent"].get("settings", {})
+    r.check("T7 select agy review and advisor", settings.get("isError") is False and
+            saved.get("review_slot_id") == "agy" and saved.get("review_model") == "claude-opus-5-5-high" and
+            saved.get("advisor_slot_id") == "agy" and saved.get("advisor_model") == "claude-opus-5-5-high")
+    invalid_settings = rpc.call("app_update_settings", settings={"must_consult_projects": "wrong"})
+    r.check("T7 reject invalid must_consult_projects", invalid_settings.get("isError") is True and
+            error_code(invalid_settings) == "INVALID_ARGUMENT")
+
+    ws = temp / "agy-workspace"
+    (ws / "docs").mkdir(parents=True)
+    (ws / "docs/STATE.md").write_text("# E2E project state\n\n" + "Verified isolated project facts.\n" * 8,
+                                     encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(ws)], check=True, timeout=10)
+    # The lock audit fingerprints staged files at acquisition, so no commit is needed.
+    subprocess.run(["git", "-C", str(ws), "add", "docs/STATE.md"], check=True, timeout=10)
+    with rpc.git_keepalive():
+        work_reply, _ = rpc.submit("dispatch_swarm_tasks", workspace_dir=str(ws), wait=True, tasks=[{
+            "title": "agy isolated work", "prompt": "write the owned file", "mode": "work",
+            "owned_paths": ["agy-owned.txt"], "slot_id": "agy",
+        }]).result(timeout=125)
+    work = work_reply.get("structuredContent", {})
+    task = work.get("task", {})
+    r.check("T7 agy work lock audit output and tokens", work_reply.get("isError") is False and
+            task.get("engine") == "agy" and task.get("session_id") == "agy-e2e-session" and
+            task.get("in_tokens", 0) > 0 and task.get("out_tokens", 0) > 0 and
+            task.get("boundary_violations") == [] and task.get("changed_files") == ["agy-owned.txt"] and
+            (ws / "agy-owned.txt").is_file() and not rpc.dashboard().get("locks"), encode(work))
+    agy_tr_reply = rpc.call("app_manage_task_or_lock", action="get_task_transcript", target_id=task.get("task_id", ""))
+    agy_tr = agy_tr_reply.get("structuredContent", {})
+    r.check("T7 agy transcript lightweight payload and stdout.json final extraction",
+            agy_tr_reply.get("isError") is False and agy_tr.get("ok") is True
+            and "slots" not in agy_tr and "tribody" not in agy_tr and "project_state" not in agy_tr
+            and "Stub completed:" in agy_tr.get("final_text", "")
+            and any(ev.get("kind") == "final" for ev in agy_tr.get("events", [])), encode(agy_tr))
+    review_reply = rpc.call("codex_review_changes", workspace_dir=str(ws), extra_requirements="review", changed_files=["agy-owned.txt"])
+    review_task = review_reply.get("structuredContent", {}).get("task", {})
+    r.check("T7 agy review plan execution", review_reply.get("isError") is False and
+            review_task.get("engine") == "agy" and review_task.get("session_id") == "agy-e2e-session")
+    invocations = [json.loads(line) for line in (temp / "agy-invocations.jsonl").read_text(encoding="utf-8").splitlines()]
+    work_args = next((args for args in invocations if "--mode" in args and args[args.index("--mode") + 1] == "accept-edits"), [])
+    review_args = next((args for args in invocations if "--mode" in args and args[args.index("--mode") + 1] == "plan"), [])
+    r.check("T7 agy CLI model and mode arguments", "--model" in work_args and
+            work_args[work_args.index("--model") + 1] == "claude-opus-5-5-high" and
+            "--model" in review_args and review_args[review_args.index("--model") + 1] == "claude-opus-5-5-high")
+
+    # T8 strict argument boundary checks.
+    invalid_cases = [
+        ("unknown key", {"action": "refresh_agy", "bogus": 1}),
+        ("unknown action", {"action": "bogus"}),
+        ("unknown gate", {"action": "reserve_gate", "event_id": "bad-gate", "gate": "bogus"}),
+        ("non-boolean override", {"action": "reserve_gate", "event_id": "bad-bool", "gate": "visual_or_tone", "override": "yes"}),
+        ("empty question", {"action": "create_decision", "question": "", "options": ["A"]}),
+        ("missing decision", {"action": "resolve_decision", "decision_id": "missing-decision", "chosen": "A"}),
+    ]
+    for label, args in invalid_cases:
+        reply = rpc.call("app_manage_tribody", **args)
+        r.check(f"T8 reject {label}", reply.get("isError") is True and error_code(reply) == "INVALID_ARGUMENT")
+
+    gate = "visual_or_tone"
+    for number in range(1, 4):
+        reserved = rpc.call("app_manage_tribody", action="reserve_gate", event_id=f"gate-{number}", gate=gate)
+        r.check(f"T8 reserve gate {number}", reserved.get("isError") is False and
+                reserved.get("structuredContent", {}).get("operation", {}).get("ok") is True)
+    duplicate = rpc.call("app_manage_tribody", action="reserve_gate", event_id="gate-1", gate=gate)
+    r.check("T8 duplicate event rejected", duplicate.get("isError") is True and error_code(duplicate) == "DUPLICATE_EVENT")
+    exhausted = rpc.call("app_manage_tribody", action="reserve_gate", event_id="gate-4", gate=gate)
+    r.check("T8 fourth gate exhausted", exhausted.get("isError") is True and error_code(exhausted) == "GATE_BUDGET_EXHAUSTED")
+    override = rpc.call("app_manage_tribody", action="reserve_gate", event_id="gate-override", gate=gate, override=True)
+    r.check("T8 override records forced gate", override.get("isError") is False and
+            override.get("structuredContent", {}).get("operation", {}).get("override") is True)
+    brief = rpc.call("app_manage_tribody", action="consult_advisor", gate=gate,
+                     user_goal="choose tone", verified_facts="facts verified", option_a="A", option_b="B",
+                     execute=False, override=True)
+    r.check("T8 compile advisor brief", brief.get("isError") is False and
+            "facts verified" in encode(brief.get("structuredContent", {})))
+    rpc.ok("app_update_settings", settings={"advisor_model": ""})
+    used_before = rpc.dashboard().get("tribody", {}).get("gates", {}).get("used")
+    no_model = rpc.call("app_manage_tribody", action="consult_advisor", gate=gate,
+                        user_goal="goal", verified_facts="facts", option_a="A", option_b="B",
+                        execute=True, model_id="", override=True)
+    used_after = rpc.dashboard().get("tribody", {}).get("gates", {}).get("used")
+    r.check("T8 execute advisor requires model without consuming gate", no_model.get("isError") is True and
+            error_code(no_model) == "INVALID_ARGUMENT" and used_before == used_after)
+    created = rpc.call("app_manage_tribody", action="create_decision", question="Choose an option", options=["A", "B"])
+    decision = created.get("structuredContent", {}).get("operation", {}).get("decision", {})
+    decision_id = decision.get("decision_id", "")
+    resolved = rpc.call("app_manage_tribody", action="resolve_decision", decision_id=decision_id, chosen="A")
+    before_dismiss = rpc.dashboard()
+    dismissed = rpc.call("app_manage_tribody", action="dismiss_decision", decision_id=decision_id)
+    decisions = before_dismiss.get("tribody", {}).get("decisions", [])
+    r.check("T8 decision create resolve dismiss dashboard", created.get("isError") is False and
+            resolved.get("isError") is False and dismissed.get("isError") is False and
+            any(item.get("decision_id") == decision_id and item.get("status") == "resolved" for item in decisions))
+
+    # T8 auto-advisor mode="consult" end-to-end checks.
+    bad_consult_gate = rpc.call("dispatch_swarm_tasks", workspace_dir="", wait=True, tasks=[{
+        "title": "missing gate", "prompt": "check", "mode": "consult",
+    }])
+    bad_consult_bool = rpc.call("dispatch_swarm_tasks", workspace_dir="", wait=True, tasks=[{
+        "title": "bad override", "prompt": "check", "mode": "consult", "gate": gate, "override": "yes",
+    }])
+    r.check("T8 consult rejects missing gate or non-bool override",
+            bad_consult_gate.get("isError") is True and error_code(bad_consult_gate) == "INVALID_ARGUMENT" and
+            bad_consult_bool.get("isError") is True and error_code(bad_consult_bool) == "INVALID_ARGUMENT")
+
+    used_before_skip = rpc.dashboard().get("tribody", {}).get("gates", {}).get("used")
+    skip_no_model = rpc.call("dispatch_swarm_tasks", workspace_dir="", wait=True, tasks=[{
+        "title": "auto consult no model", "prompt": "Option A vs B", "mode": "consult", "gate": gate,
+    }])
+    sc_no_model = skip_no_model.get("structuredContent", {})
+    r.check("T8 consult skips cleanly without advisor model",
+            skip_no_model.get("isError") is False and sc_no_model.get("skipped") is True and
+            sc_no_model.get("skip_reason") == "advisor_model_not_selected" and
+            rpc.dashboard().get("tribody", {}).get("gates", {}).get("used") == used_before_skip)
+
+    rpc.ok("app_update_settings", settings={"advisor_slot_id": "agy", "advisor_model": "claude-opus-5-5-high", "auto_advisor_enabled": False})
+    skip_disabled = rpc.call("dispatch_swarm_tasks", workspace_dir="", wait=True, tasks=[{
+        "title": "auto consult off", "prompt": "Option A vs B", "mode": "consult", "gate": gate,
+    }])
+    sc_disabled = skip_disabled.get("structuredContent", {})
+    r.check("T8 consult skips cleanly when auto_advisor disabled",
+            skip_disabled.get("isError") is False and sc_disabled.get("skipped") is True and
+            sc_disabled.get("skip_reason") == "auto_advisor_disabled" and
+            rpc.dashboard().get("tribody", {}).get("gates", {}).get("used") == used_before_skip)
+
+    rpc.ok("app_update_settings", settings={"auto_advisor_enabled": True, "must_consult_projects": []})
+    # Budget is already exhausted by earlier 3+ gates in this 5h window, so normal consult smoothly skips.
+    skip_budget = rpc.call("dispatch_swarm_tasks", workspace_dir="", wait=True, tasks=[{
+        "title": "auto consult exhausted", "prompt": "Option A vs B", "mode": "consult", "gate": gate,
+    }])
+    sc_budget = skip_budget.get("structuredContent", {})
+    r.check("T8 consult smooth skip on gate budget exhausted",
+            skip_budget.get("isError") is False and sc_budget.get("skipped") is True and
+            sc_budget.get("skip_reason") == "GATE_BUDGET_EXHAUSTED")
+
+    # The unbound bucket is exhausted. A path variant must still spend B's third gate.
+    start = time.perf_counter()
+    ws_b = temp / "project-b"
+    ws_b.mkdir()
+    for number in range(1, 4):
+        project = str(ws_b).upper() + os.sep if number == 3 else str(ws_b)
+        reply = rpc.call("app_manage_tribody", action="reserve_gate", event_id=f"projb-{number}",
+                         gate=gate, workspace_dir=project)
+        op = reply.get("structuredContent", {}).get("operation", {})
+        r.check(f"T8 project B independent gate {number}", reply.get("isError") is False and
+                op.get("allowed") is True and op.get("override") is False and
+                op.get("budget", {}).get("used") == number, op)
+    fourth = rpc.call("app_manage_tribody", action="reserve_gate", event_id="projb-4",
+                      gate=gate, workspace_dir=str(ws_b))
+    r.check("T8 normalized project B fourth gate exhausted", fourth.get("isError") is True and
+            error_code(fourth) == "GATE_BUDGET_EXHAUSTED")
+    ws_c = temp / "project-c"
+    ws_c.mkdir()
+    consult = rpc.call("dispatch_swarm_tasks", workspace_dir=str(ws_c), wait=True, tasks=[{
+        "title": "proj-c consult", "prompt": "Option A vs B", "mode": "consult", "gate": "major_plan_fork",
+    }])
+    result = consult.get("structuredContent", {})
+    r.check("T8 project C runs consult without override", consult.get("isError") is False and
+            result.get("skipped") is False and result.get("override") is False and
+            result.get("task", {}).get("status") == "completed", result)
+    r.metrics["cross_project_ms"] = elapsed_ms(start)
+
+    # Matching must_consult_projects auto-overrides and runs read-only agy plan mode.
+    rpc.ok("app_update_settings", settings={"must_consult_projects": [ws.name]})
+    ran_consult = rpc.call("dispatch_swarm_tasks", workspace_dir=str(ws), wait=True, tasks=[{
+        "title": "critical project consult", "prompt": "Compare two architecture options",
+        "mode": "consult", "gate": "major_plan_fork",
+    }])
+    sc_ran = ran_consult.get("structuredContent", {})
+    r.check("T8 consult auto-runs on critical project override",
+            ran_consult.get("isError") is False and sc_ran.get("skipped") is False and
+            sc_ran.get("override") is True and sc_ran.get("advisor_model") == "claude-opus-5-5-high" and
+            sc_ran.get("task", {}).get("engine") == "agy" and
+            sc_ran.get("task", {}).get("status") == "completed")
+
+    # auto_judge gate: skips routine edits with 0 gate consumption, classifies high-leverage requests.
+    used_before_judge = rpc.ok("app_get_dashboard")["tribody"]["gates"]["used"]
+    skip_judge = rpc.call("dispatch_swarm_tasks", workspace_dir="", wait=True, tasks=[{
+        "title": "修一个拼写错误", "prompt": "把按钮文案里的错别字改掉",
+        "mode": "consult", "gate": "auto_judge",
+    }])
+    sc_judge_skip = skip_judge.get("structuredContent", {})
+    used_after_judge = rpc.ok("app_get_dashboard")["tribody"]["gates"]["used"]
+    r.check("T8 auto_judge skips routine task without consuming gate",
+            skip_judge.get("isError") is False and sc_judge_skip.get("skipped") is True and
+            sc_judge_skip.get("skip_reason") == "auto_judge_not_needed" and
+            sc_judge_skip.get("assessment", {}).get("needed") is False and
+            used_after_judge == used_before_judge)
+
+    visual_judge = rpc.call("app_manage_tribody", action="consult_advisor", gate="auto_judge",
+                            user_goal="确定控制台深浅主题配色与排版视觉调性", override=True, execute=False)
+    op_visual = visual_judge.get("structuredContent", {}).get("operation", {})
+    r.check("T8 auto_judge classifies visual tone request and compiles brief",
+            visual_judge.get("isError") is False and op_visual.get("ok") is True and
+            op_visual.get("resolved_gate") == "visual_or_tone" and
+            op_visual.get("assessment", {}).get("needed") is True and
+            "visual_or_tone" in op_visual.get("brief", ""))
+
+    summary_reply = rpc.call("open_swarm_console", refresh_quotas=False)
+    summary_text = summary_reply.get("content", [{}])[0].get("text", "")
+    r.check("T8 console summary includes auto advisor status",
+            "自动顾问：开启" in summary_text and "claude-opus-5-5-high" in summary_text)
+
+
+def t7_logged_out(r, temp):
+    script = agy_stub(temp, logged_in=False)
+    env = os.environ.copy()
+    env.update(SWARM_AGY_BIN=script, SSH_CLIENT="1.2.3.4 1 2",
+               SSH_CONNECTION="1.2.3.4 1 5.6.7.8 22",
+               SWARM_DATA_DIR=str(temp / "agy-logged-out-data"))
+    rpc = Stdio(env=env)
+    try:
+        rpc.request("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "e2e", "version": "1"}, "capabilities": {}}).result(timeout=20)
+        rpc.send({"method": "notifications/initialized"})
+        reply = rpc.call("app_manage_tribody", action="refresh_agy")
+        status = reply.get("structuredContent", {}).get("agy_status", {})
+        remaining = [status.get(group, {}).get(key) for group in ("gemini", "claude")
+                     for key in ("five_hour_remaining_pct", "weekly_remaining_pct")]
+        r.check("T7 logged-out status has no fabricated quota", status.get("logged_in") is False and
+                all(value is None for value in remaining) and
+                "请先" in reply.get("structuredContent", {}).get("operation", {}).get("error", ""))
+    finally:
+        rpc.close()
+
+
+def t9_http(r, temp):
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = os.environ.copy()
+    http_home = temp / "http-home"
+    env.update(SWARM_DATA_DIR=str(temp / "http-data"), SWARM_PLUGIN_ROOT=str(ROOT),
+               HOME=str(http_home), USERPROFILE=str(http_home), CODEX_HOME=str(http_home / ".codex"),
+               PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    Path(env["SWARM_DATA_DIR"]).mkdir(parents=True)
+    Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen([sys.executable, "-B", str(SERVER / "mcp_server.py"), "--standalone-http", str(port),
+                             "--no-browser", "--read-only-lan"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        import urllib.error
+        import urllib.request
+        base = f"http://127.0.0.1:{port}"
+        def get(path):
+            with urllib.request.urlopen(base + path, timeout=5) as response:
+                return response.status, response.read()
+        ready = until(lambda: get("/api/lan-info"), lambda value: value[0] == 200, timeout=8)
+        for path in ("/", "/orbit", "/widget"):
+            status, body = get(path)
+            r.check(f"T9 GET {path} HTML", status == 200 and b"<html" in body.lower())
+        status, body = get("/manifest.webmanifest")
+        r.check("T9 PWA manifest", status == 200 and json.loads(body)["display"] == "standalone")
+        status, body = get("/favicon.svg")
+        r.check("T9 favicon SVG", status == 200 and b"<svg" in body)
+        lan_status = json.loads(ready[1])
+        r.check("T9 loopback LAN info", lan_status.get("read_only_lan") is True and
+                lan_status.get("client_read_only") is False)
+        state_status, state_body = get("/api/state")
+        r.check("T9 state includes tribody", state_status == 200 and b'"tribody"' in state_body)
+        request = urllib.request.Request(base + "/api/tool", data=b"{bad", headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            urllib.request.urlopen(request, timeout=5)
+            bad_status = 200
+        except urllib.error.HTTPError as exc:
+            bad_status = exc.code
+        r.check("T9 malformed POST is HTTP 400", bad_status == 400)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    # Exercise the actual nested Handler with a simulated non-loopback client.
+    sys.path.insert(0, str(SERVER))
+    try:
+        import mcp_server
+        from codex_pool import CodexSwarmPool
+        holder = {}
+        original_server = mcp_server.http.server.ThreadingHTTPServer
+
+        class CapturedServer(original_server):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                holder["server"] = self
+
+        handler_pool = CodexSwarmPool(temp / "handler-data")
+        handler_dispatcher = mcp_server.SwarmMcpDispatcher(handler_pool)
+        with patch.object(mcp_server.http.server, "ThreadingHTTPServer", CapturedServer), \
+                patch.object(mcp_server, "_is_loopback_ip", lambda ip: False):
+            thread = threading.Thread(
+                target=mcp_server.run_standalone_http,
+                args=(handler_dispatcher, 0),
+                kwargs={"open_browser": False, "lan": True, "read_only_lan": True},
+                daemon=True,
+            )
+            thread.start()
+            until(lambda: holder.get("server"), bool, timeout=5)
+            handler_port = holder["server"].server_address[1]
+            handler_base = f"http://127.0.0.1:{handler_port}"
+            import urllib.error
+            import urllib.request
+
+            def post_handler(name, arguments):
+                request = urllib.request.Request(
+                    handler_base + "/api/tool", data=encode({"name": name, "arguments": arguments}).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(request, timeout=5) as response:
+                        return response.status, json.loads(response.read())
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read())
+
+            from pool.models import SwarmTaskItem
+            ro_log = handler_pool.logs_root / "task-lan-ro.log"
+            ro_log.parent.mkdir(parents=True, exist_ok=True)
+            ro_log.write_text("codex\n实时进展只读查看正常\n", encoding="utf-8")
+            handler_pool.tasks["task-lan-ro"] = SwarmTaskItem(
+                task_id="task-lan-ro", title="LAN RO Test", mode="work", engine="codex",
+                slot_id="local-default", slot_label="本机", model="gpt-6.3-astra", service_tier="fast",
+                reasoning_effort="high", workspace_dir=str(temp), owned_paths=["a.txt"],
+                state_doc_path="docs/STATE.md", status="running", created_at=time.time(),
+                started_at=time.time(), log_path=str(ro_log),
+            )
+            write_status, write_body = post_handler("app_update_settings", {"settings": {"advisor_model": "x"}})
+            cancel_status, cancel_body = post_handler("app_manage_task_or_lock", {"action": "cancel_task", "target_id": "task-lan-ro"})
+            tr_status, tr_body = post_handler("app_manage_task_or_lock", {"action": "get_task_transcript", "target_id": "task-lan-ro"})
+            dashboard_status, dashboard_body = post_handler("app_get_dashboard", {})
+            r.check("T9 non-loopback write blocked with READ_ONLY_LAN", write_status == 403 and
+                    write_body.get("error_code") == "READ_ONLY_LAN" and cancel_status == 403 and
+                    cancel_body.get("error_code") == "READ_ONLY_LAN")
+            r.check("T9 non-loopback get_task_transcript allowed and lightweight",
+                    tr_status == 200 and tr_body.get("isError") is not True
+                    and tr_body.get("structuredContent", {}).get("ok") is True
+                    and "slots" not in tr_body.get("structuredContent", {})
+                    and "实时进展只读查看正常" in tr_body.get("structuredContent", {}).get("raw_chunk", ""))
+            r.check("T9 non-loopback dashboard remains allowed", dashboard_status == 200 and
+                    dashboard_body.get("isError") is not True)
+            holder["server"].shutdown()
+            thread.join(timeout=5)
+            holder["server"].server_close()
+        r.check("T9 loopback IP classifications", mcp_server._is_loopback_ip("127.0.0.1") and
+                mcp_server._is_loopback_ip("::1") and mcp_server._is_loopback_ip("::ffff:127.0.0.1") and
+                not mcp_server._is_loopback_ip("192.0.2.10"))
+        bad_http = subprocess.run([sys.executable, "-B", str(SERVER / "mcp_server.py"), "--standalone-http", "0"],
+                                  env=env, capture_output=True, text=True, timeout=10)
+        bad_prev = subprocess.run([sys.executable, "-B", str(ROOT / "install.py"), "--preview", "--port", "-1"],
+                                  env=env, capture_output=True, text=True, timeout=10)
+        r.check("T9 invalid HTTP port rejected immediately", bad_http.returncode != 0 and bad_prev.returncode != 0)
+    finally:
+        sys.path.remove(str(SERVER))
+
+
+def t10(r):
+    notices = ROOT / "THIRD_PARTY_NOTICES.md"
+    brief = ROOT / "templates/ADVISOR_GATE_BRIEF.md"
+    manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8-sig"))
+    html = (ROOT / "ui/console.html").read_text(encoding="utf-8-sig")
+    notice_text = notices.read_text(encoding="utf-8") if notices.is_file() else ""
+    brief_text = brief.read_text(encoding="utf-8") if brief.is_file() else ""
+    r.check("T10 MIT notice and advisor brief artifacts", notices.is_file() and
+            "AFangTeam/TriBody-Agents" in notice_text and "MIT License" in notice_text and
+            brief.is_file() and "{{GATE_TYPE}}" in brief_text and "{{OPTION_A}}" in brief_text)
+    prompts = manifest.get("suggestedPrompts", [])
+    r.check("T10 suggestedPrompts official range", 1 <= len(prompts) <= 3)
+    required = ("AFangTeam/TriBody-Agents", "orbitCanvas", "tribodyQuotaStrip", "advisorGateCard",
+                "decisionsCard", "cmdPaletteDialog", "autoAdvisorChk", "advisorAutoStatus",
+                "mustConsultProjectsInput")
+    r.check("T10 console v1.5 assets and attribution", all(token in html for token in required) and
+            "detailEl.hidden = false" in html,
+            [token for token in required if token not in html])
+    sys.path.insert(0, str(SERVER))
+    try:
+        from pool.agy_cli import _is_local_proxy_reachable
+        from pool.codex_cli import _extract_app_server_models
+        from codex_pool import CodexSwarmPool
+        r.check("T10 malformed local proxy port handled safely",
+                _is_local_proxy_reachable({"HTTPS_PROXY": "http://127.0.0.1:bad"}) is False)
+        with tempfile.TemporaryDirectory(prefix="swarm_oauth_models_") as td:
+            td_path = Path(td)
+            fake_home = td_path / "codex_home"
+            fake_home.mkdir()
+            (fake_home / "config.toml").write_text('model = "auto/gpt-6.2-sol"\n', encoding="utf-8")
+            (fake_home / "models_cache.json").write_text(json.dumps({
+                "models": [
+                    {"slug": "auto/gpt-6.3-astra", "visibility": "list"},
+                    {"slug": "hidden-model", "visibility": "hide"},
+                ]
+            }), encoding="utf-8")
+            extracted = _extract_app_server_models([
+                {"result": {"data": [
+                    {"id": "auto/gpt-6.3-astra", "hidden": False},
+                    {"id": "secret-hidden", "hidden": True},
+                ]}}
+            ], fake_home)
+            r.check("T10 oauth model extraction merges config and filters hidden",
+                    "auto/gpt-6.3-astra" in extracted and "auto/gpt-6.2-sol" in extracted
+                    and "secret-hidden" not in extracted and "hidden-model" not in extracted, extracted)
+            pool = CodexSwarmPool(data_dir=td_path / "pool")
+            pool.refresh_agy_status_async = lambda *a, **kw: False
+            slot = pool.slots["local-default"]
+            slot.codex_home = str(fake_home)
+            slot.logged_in = True
+            slot.available_models = ["auto/gpt-6.3-astra", "auto/gpt-6.2-sol"]
+            upd_m = pool.update_slot_model("local-default", "auto/gpt-6.2-sol")
+            snap = pool.get_dashboard_snapshot()
+            opt_vals = {o["value"] for o in snap.get("model_options", [])}
+            r.check("T10 local-default telemetry uses live models not hardcoded stubs",
+                    upd_m.get("ok") is True and "local-default::auto/gpt-6.2-sol" in opt_vals
+                    and "local-default::cli-default" in opt_vals and "local-default::gpt-5.4" not in opt_vals,
+                    sorted(opt_vals))
+            rst_m = pool.update_slot_model("local-default", "cli-default")
+            r.check("T10 local-default reset to cli-default clears api_model",
+                    rst_m.get("ok") is True and pool.slots["local-default"].api_model == "")
+
+            # GPT model auto-pool routing across OAuth + API slots by live quota/balance
+            from pool.models import AccountSlot, _resolve_slot_model_for_target
+            pool.slots["api-empty"] = AccountSlot(
+                slot_id="api-empty", display_name="耗尽API", codex_home=str(td_path / "e"),
+                auth_mode="custom_api", logged_in=True, api_base_url="https://a.test/v1", api_key="sk-a",
+                api_model="gpt-6.3-astra", available_models=["gpt-6.3-astra", "gpt-image-2"],
+                balance_status="ok", balance_remaining=0.0, balance_total=10.0, balance_low=True,
+            )
+            pool.slots["api-rich"] = AccountSlot(
+                slot_id="api-rich", display_name="充足API", codex_home=str(td_path / "r"),
+                auth_mode="custom_api", logged_in=True, api_base_url="https://b.test/v1", api_key="sk-b",
+                api_model="gpt-6.3-astra", available_models=["gpt-6.3-astra", "gpt-6.1-sol"],
+                balance_status="ok", balance_remaining=8.0, balance_total=10.0, balance_low=False,
+            )
+            pool.slots["local-default"].weekly_remaining_pct = 90.0
+            pool.slots["local-default"].available_models = ["auto/gpt-6.2-sol", "auto/claude-opus-5-5"]
+            pool_snap = pool.get_dashboard_snapshot()
+            pool_opts = {o["value"]: o for o in pool_snap.get("model_options", []) if o.get("slot_id") == "auto"}
+            r.check("T10 GPT auto-pool excludes image and claude, counts usable slots",
+                    "auto::gpt-6.3-astra" in pool_opts
+                    and "1/2 槽位" in pool_opts["auto::gpt-6.3-astra"]["label"]
+                    and "auto::gpt-6.2-sol" in pool_opts
+                    and "auto::gpt-image-2" not in pool_opts
+                    and "auto::claude-opus-5-5" not in pool_opts,
+                    sorted(pool_opts.keys()))
+            picked_rich, reason_rich = pool.pick_best_slot("auto", "", required_model="gpt-6.3-astra")
+            r.check("T10 GPT auto-pool skips depleted slot and picks funded slot",
+                    picked_rich is not None and picked_rich.slot_id == "api-rich" and "gpt-6.3-astra" in reason_rich,
+                    (picked_rich.slot_id if picked_rich else None, reason_rich))
+            picked_oauth, _ = pool.pick_best_slot("auto", "", required_model="gpt-6.2-sol")
+            r.check("T10 GPT auto-pool maps canonical model to local-default auto/ prefix",
+                    picked_oauth is not None and picked_oauth.slot_id == "local-default"
+                    and _resolve_slot_model_for_target(picked_oauth, "gpt-6.2-sol") == "auto/gpt-6.2-sol")
+            picked_none, reason_none = pool.pick_best_slot("auto", "", required_model="gpt-99-nonexistent")
+            r.check("T10 GPT auto-pool rejects unsupported model explicitly",
+                    picked_none is None and "未找到支持模型" in reason_none, reason_none)
+            eff_ok = pool.update_settings({"work_reasoning_effort": "persistent", "review_reasoning_effort": "ultra"})
+            eff_bad = pool.update_settings({"work_reasoning_effort": "bogus_effort"})
+            r.check("T10 reasoning effort accepts max/ultra/persistent and rejects unknown",
+                    eff_ok.get("ok") is True
+                    and pool._resolve_reasoning_effort("work") == "persistent"
+                    and pool._resolve_reasoning_effort("review") == "ultra"
+                    and eff_bad.get("ok") is False and eff_bad.get("error_code") == "INVALID_ARGUMENT")
+    finally:
+        sys.path.remove(str(SERVER))
+
+
+def _t11_gates(r, temp):
+    from advisor_gate import AdvisorGateStore
+
+    now = time.time()
+    state = temp / "tribody_state.json"
+    state.write_text(encode({"gates": [], "decisions": [], "overflow_ts": [now - 10, now - 20, now - 30]}),
+                     encoding="utf-8")
+    store = AdvisorGateStore(state)
+    gate = "visual_or_tone"
+    blocked = store.reserve_gate("legacy", gate, advisor_pct=80.0, project="")
+    r.check("T11 legacy overflow exhausts only the unbound bucket",
+            blocked.get("error_code") == "GATE_BUDGET_EXHAUSTED" and blocked["budget"]["used"] == 3, blocked)
+    allowed = store.reserve_gate("new", gate, advisor_pct=80.0, project="proj-x")
+    r.check("T11 legacy overflow leaves project X its own budget",
+            allowed.get("allowed") is True and allowed["budget"]["remaining"] == 2, allowed)
+    low = store.reserve_gate("low", gate, advisor_pct=20.0, project="proj-y")
+    r.check("T11 low quota trips circuit breaker on a fresh project",
+            low.get("error_code") == "ADVISOR_CIRCUIT_BREAKER" and low["budget"]["used"] == 0, low)
+
+
+def _t11_routing(r, pool, ws):
+    from pool.models import AccountSlot, _slot_quota_score
+    from pool.task_runner import _is_explicit_gateway_failure, _resolve_codex_timeout
+
+    r.check("T11 tiered codex timeouts",
+            (_resolve_codex_timeout("check", "high"), _resolve_codex_timeout("work", "low"),
+             _resolve_codex_timeout("work", "medium"), _resolve_codex_timeout("work", "high"))
+            == (60.0, 420.0, 660.0, 900.0))
+
+    model = "gpt-6.3-astra"
+
+    def api_slot(name, remaining, total, default=False):
+        return AccountSlot(slot_id=name, display_name=name, codex_home=str(pool.slots_root / name),
+                           auth_mode="custom_api", logged_in=True, is_default=default,
+                           api_model=model, available_models=[model], balance_status="ok",
+                           balance_remaining=remaining, balance_total=total)
+
+    a = api_slot("amaxpro", 50.0, None, default=True)
+    b = api_slot("sidruneai", 5.506, 10.0)
+    r.check("T11 funded API quota scores", _slot_quota_score(a) == 85.0 and
+            round(_slot_quota_score(b), 2) == 55.06)
+    # Put the non-default slot first so a tie cannot pass by insertion order.
+    with patch.dict(pool.slots, {b.slot_id: b, a.slot_id: a}, clear=True):
+        first, _ = pool.pick_best_slot("auto", "", required_model=model, reserve_active=True)
+        r.check("T11 auto reserves amaxpro first", first is a and (a.active_tasks, b.active_tasks) == (1, 0))
+        second, _ = pool.pick_best_slot("auto", "", required_model=model, reserve_active=True)
+        r.check("T11 auto reserves idle sidruneai next", second is b and (a.active_tasks, b.active_tasks) == (1, 1))
+
+        held, msg, lock = pool.locks.acquire_lock("holder", "e2e", "codex", str(ws), ["conflict.txt"])
+        r.check("T11 hold live Git territory lock", held and lock.is_git_repo, msg)
+        if held:
+            try:
+                before = set(pool.tasks)
+                conflict = pool.start_task(title="conflict", prompt="write conflict.txt", workspace_dir=str(ws),
+                                           mode="work", owned_paths=["conflict.txt"], wait=True)
+                r.check("T11 overlapping territory rejected", conflict.get("ok") is False and
+                        "领地冲突" in conflict.get("error", ""), conflict)
+                r.check("T11 failed reservation restores active counts and leaves no task",
+                        (a.active_tasks, b.active_tasks) == (1, 1) and set(pool.tasks) == before and
+                        [item["task_id"] for item in pool.locks.list_locks()] == ["holder"])
+            finally:
+                pool.locks.force_release("holder")
+
+        a.active_tasks = b.active_tasks = 0
+        a.balance_low = True
+        b.active_tasks = 1
+        picked, _ = pool.pick_best_slot("auto", "", required_model=model)
+        r.check("T11 low balance ranks behind healthy slots", picked is b)
+        a.balance_low = False
+        b.active_tasks = 0
+        b.balance_remaining = 8.5
+        picked, _ = pool.pick_best_slot("auto", "", required_model=model)
+        r.check("T11 default breaks equal quota ties", picked is a)
+        b.balance_remaining = 5.506
+
+        start = time.monotonic()
+        pool._mark_slot_gateway_degraded("amaxpro", 60.0)
+        picked, _ = pool.pick_best_slot("auto", "", required_model=model)
+        r.check("T11 gateway cooldown avoids amaxpro for 60s", picked is b and
+                start + 60 <= pool._slot_degraded_until["amaxpro"] <= time.monotonic() + 60)
+        pool._mark_slot_gateway_degraded("sidruneai", 60.0)
+        picked, _ = pool.pick_best_slot("auto", "", required_model=model)
+        r.check("T11 all degraded still routes to amaxpro", picked is a)
+
+    for label, log_in, err_in, expected in (
+        ("anchored 502", "ERROR: 502 Bad Gateway", "", True),
+        ("anchored reconnect", "ERROR: Reconnecting... 4/5", "", True),
+        ("body cancelled does not mask real error", "prompt: cancelled\n用户取消\nERROR: 502 Bad Gateway", "", True),
+        ("diff and source text ignored", '+ "502 Bad Gateway"\n- "Reconnecting..."\n  ERROR: 502\n502 Bad Gateway', "", False),
+        ("unit test failure ignored", "AssertionError: unit test failed", "", False),
+        ("cancel error prefix ignored", "ERROR: Reconnecting... 4/5", "用户取消", False),
+        ("manual cancel prefix ignored", "ERROR: Reconnecting... 4/5", "已由用户在控制台手动终止", False),
+    ):
+        r.check(f"T11 gateway classification {label}",
+                _is_explicit_gateway_failure(log_in, err_in, timed_out=False, has_output_or_changes=False) is expected)
+
+
+def codex_stub(temp):
+    """Run a real CLI process and record its PID, argv and stdin outside the Git workspaces."""
+    script = temp / "codex_stub.py"
+    script.write_text(r'''import json, os, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+log = Path(__file__).with_suffix(".json")
+log.write_text(json.dumps(dict(pid=os.getpid(), argv=args, stdin=prompt)), encoding="utf-8")
+ws = Path(args[args.index("-C") + 1]) if "-C" in args else Path.cwd()
+out = Path(args[args.index("-o") + 1])
+if "timeout-ok" in prompt or "timeout-bad" in prompt:
+    bad = "timeout-bad" in prompt
+    print("session id: sess-timeout-bad" if bad else "session id: sess-timeout-ok", flush=True)
+    (ws / ("unowned.txt" if bad else "owned.txt")).write_text("timeout", encoding="utf-8")
+    time.sleep(10)
+elif "stream-retry-heal" in prompt:
+    print("session id: sess-retry-heal", flush=True)
+    print("ERROR: Reconnecting... 1/5", flush=True)
+    print("ERROR: Reconnecting... 2/5", flush=True)
+    print("+ ERROR: Reconnecting... 4/5", flush=True)
+    time.sleep(0.6)
+    out.write_text("Recovered after retry", encoding="utf-8")
+elif "stream-abort-4-5" in prompt:
+    print("session id: sess-stream-4-5", flush=True)
+    print("ERROR: Reconnecting... 4/5", flush=True)
+    (ws / "owned.txt").write_text("stream-abort", encoding="utf-8")
+    time.sleep(10)
+elif "hang-guard" in prompt:
+    (ws / "owned.txt").write_text("guard", encoding="utf-8")
+    out.write_text("Final answer ready", encoding="utf-8")
+    time.sleep(10)
+else:
+    print("session id: sess-research-r1", flush=True)
+    out.write_text("Research R2" if "resume" in args else "Research R1", encoding="utf-8")
+''', encoding="utf-8")
+    if os.name == "nt":
+        cmd = script.with_suffix(".cmd")
+        cmd.write_text(f'@echo off\n"{sys.executable}" -B "{script}" %*\n', encoding="utf-8")
+    else:
+        cmd = script.with_suffix(".sh")
+        cmd.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, "-B", str(script)]) + ' "$@"\n',
+                       encoding="utf-8")
+        cmd.chmod(0o755)
+    return str(cmd), script.with_suffix(".json")
+
+
+def _process_exited(pid):
+    # On Windows os.kill(pid, 0) would terminate the process being tested.
+    if os.name == "nt":
+        import _winapi
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as exc:
+            if exc.winerror == 87:  # ERROR_INVALID_PARAMETER for a PID that no longer exists
+                return True
+            raise
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
+        finally:
+            _winapi.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def _t11_workers(r, pool, ws, log):
+    slot = pool.slots["local-default"]
+
+    def work(case):
+        log.unlink(missing_ok=True)
+        result = pool.start_task(title=case, prompt=case, workspace_dir=str(ws), mode="work",
+                                 owned_paths=["owned.txt"], wait=True)
+        task = result.get("task", {})
+        r.check(f"T11 {case} stub process exited", log.is_file() and
+                _process_exited(json.loads(log.read_text(encoding="utf-8"))["pid"]), result)
+        r.check(f"T11 {case} released territory and active slot",
+                pool.locks.list_locks() == [] and slot.active_tasks == 0, task)
+        return task
+
+    pool._codex_timeout_sec = 1.2
+    task = work("timeout-ok")
+    r.check("T11 timeout fails and preserves session routing", task.get("status") == "failed" and
+            "超时" in task.get("error", "") and task.get("session_id") == "sess-timeout-ok" and
+            pool._session_slot_map.get("sess-timeout-ok") == slot.slot_id, task)
+    r.check("T11 timeout audits allowed changes", task.get("changed_files") == ["owned.txt"] and
+            task.get("boundary_violations") == [], task)
+
+    task = work("timeout-bad")
+    r.check("T11 boundary violation takes priority over timeout", task.get("status") == "boundary_violation" and
+            task.get("session_id") == "sess-timeout-bad" and "unowned.txt" in task.get("boundary_violations", []), task)
+
+    pool._codex_timeout_sec = 30.0
+    pool._codex_hang_idle_sec = 0.8
+    start = time.perf_counter()
+    task = work("hang-guard")
+    duration = elapsed_ms(start)
+    r.check("T11 idle guard completes before stub wakes", duration < 8000 and
+            task.get("status") == "completed" and task.get("hang_guard_triggered") is True, (duration, task))
+    r.check("T11 idle guard keeps final answer and audit", task.get("summary") == "Final answer ready" and
+            task.get("changed_files") == ["owned.txt"] and task.get("boundary_violations") == [], task)
+
+    pool._codex_hang_idle_sec = 18.0
+    task = work("stream-retry-heal")
+    r.check("T11 early retries and diff line do not abort healing task",
+            task.get("status") == "completed" and task.get("summary") == "Recovered after retry" and
+            not pool._is_slot_temporarily_degraded(slot.slot_id), task)
+
+    start = time.perf_counter()
+    task = work("stream-abort-4-5")
+    duration = elapsed_ms(start)
+    r.check("T11 anchored 4/5 stream error aborts early with audit and cooldown",
+            duration < 5000 and task.get("status") == "failed" and
+            task.get("session_id") == "sess-stream-4-5" and
+            task.get("changed_files") == ["owned.txt"] and
+            "Reconnecting... 4/5" in task.get("error", "") and
+            pool._is_slot_temporarily_degraded(slot.slot_id), (duration, task))
+    pool._degraded_slots().clear()
+    pool._codex_timeout_sec = None
+
+
+def _t11_research(r, pool, git_ws, log):
+    from pool.task_runner import _collect_disabled_mcp_overrides
+
+    subprocess.run(["git", "init", "--quiet", str(git_ws)], check=True, timeout=10)
+    home = pool.slots["local-default"].codex_home
+    (Path(home) / "config.toml").write_text(
+        '[mcp_servers.node_repl]\ncommand = "dummy"\n[mcp_servers.nature-academic-search]\ncommand = "dummy"\n',
+        encoding="utf-8")
+    node = "mcp_servers.node_repl.enabled=false"
+    nature = "mcp_servers.nature-academic-search.enabled=false"
+    log.unlink(missing_ok=True)
+    first = pool.start_task(title="R1", prompt="分析本地 task_runner.py 选槽逻辑", workspace_dir=str(git_ws),
+                            mode="research", wait=True)
+    task = first.get("task", {})
+    r.check("T11 research R1 captures session and output", task.get("status") == "completed" and
+            task.get("session_id") == "sess-research-r1" and task.get("summary") == "Research R1", first)
+    invocation = json.loads(log.read_text(encoding="utf-8"))
+    prompt = invocation["stdin"]
+    args = invocation["argv"]
+    r.check("T11 local research uses search on demand", "根据任务实际需要使用联网检索" in prompt and
+            "请附上权威来源链接并用中文总结核心结论" not in prompt, prompt)
+    r.check("T11 local research disables unrelated MCPs", node in args and nature in args and "read-only" in args, args)
+    overrides = _collect_disabled_mcp_overrides(home, mode="research", prompt="检索 PubMed 最新临床试验 DOI")
+    r.check("T11 academic research only enables relevant MCP", nature not in overrides and node in overrides, overrides)
+
+    log.unlink()
+    second = pool.start_task(title="R2", prompt="继续核查超时分支", workspace_dir=str(git_ws), mode="research",
+                             resume_session_id="sess-research-r1", wait=True)
+    task = second.get("task", {})
+    r.check("T11 research R2 reads resumed final answer", task.get("status") == "completed" and
+            task.get("summary") == "Research R2", second)
+    invocation = json.loads(log.read_text(encoding="utf-8"))
+    args = invocation["argv"]
+    r.check("T11 research resumes read-only with output file", args[:3] == ["exec", "resume", "sess-research-r1"]
+            and 'sandbox_mode="read-only"' in args and "-o" in args and "继续核查超时分支" in invocation["stdin"], args)
+    for command in (["status", "--porcelain"], ["diff"]):
+        output = subprocess.check_output(["git", *command], cwd=git_ws, text=True, encoding="utf-8", timeout=10)
+        r.check(f"T11 clean research git {' '.join(command)}", output == "", output)
+
+
+def _t11_transcript(r, pool, ws):
+    from pool.models import AccountSlot, SwarmTaskItem
+
+    pool.slots["api-secret"] = AccountSlot(
+        slot_id="api-secret", display_name="SecretSlot", codex_home=str(pool.slots_root / "sec"),
+        auth_mode="custom_api", logged_in=True, api_base_url="https://sec.test/v1", api_key=SECRET,
+    )
+    tid = "task-transcript-e2e"
+    log_path = pool.logs_root / f"{tid}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    sample_log = (
+        f"user\n<instructions>\n请排查 + blocked by policy 与密钥 {SECRET}\n</instructions>\n"
+        f"codex\n正在检查进展气泡🚀并脱敏 {SECRET}\n"
+        "exec\npython -B -m unittest\nsucceeded in 42ms:\nOK\n"
+        "apply patch\n*** Update File: demo.py\n  raise RuntimeError('failed: blocked by policy')\n"
+        "- ERROR: 502 Bad Gateway\n+ clean_line = 1\napply_patch completed\n"
+        "ERROR: Reconnecting... 2/5\n"
+        f"tokens used\n1,024\n最终交付回执完成 {SECRET}\n"
+    )
+    log_path.write_text(sample_log, encoding="utf-8")
+    log_path.with_suffix(".out.md").write_text(f"最终交付回执完成 {SECRET}\n", encoding="utf-8")
+    pool.tasks[tid] = SwarmTaskItem(
+        task_id=tid, title="对话流解析测试", mode="work", engine="codex",
+        slot_id="api-secret", slot_label="SecretSlot", model="gpt-6.3-astra", service_tier="fast",
+        reasoning_effort="high", workspace_dir=str(ws), owned_paths=["demo.py"],
+        state_doc_path="docs/STATE.md", status="completed", created_at=time.time() - 5,
+        started_at=time.time() - 4, finished_at=time.time() - 1, log_path=str(log_path),
+        error=f"网关密钥 {SECRET}",
+    )
+
+    full = pool.get_task_transcript(tid, offset=0, max_bytes=65536)
+    kinds = [ev["kind"] for ev in full.get("events", [])]
+    exec_ev = next((ev for ev in full.get("events", []) if ev["kind"] == "exec"), {})
+    r.check("T11 transcript 6 event kinds without false splits and full key redaction",
+            full.get("ok") is True and full.get("truncated") is False
+            and kinds == ["prompt", "message", "exec", "patch", "error", "final"]
+            and "succeeded in 42ms" in exec_ev.get("meta", "")
+            and SECRET not in encode(full) and "[REDACTED]" in full.get("raw_chunk", ""),
+            (kinds, full))
+
+    offset = 0
+    pages = []
+    final_count_before_last = 0
+    while True:
+        page = pool.get_task_transcript(tid, offset=offset, max_bytes=11)
+        if SECRET in encode(page) or page["next_offset"] < offset or (page["truncated"] and page["next_offset"] == offset):
+            raise RuntimeError(f"Unsafe paging at offset={offset}: {page}")
+        if page["truncated"]:
+            final_count_before_last += sum(1 for ev in page["events"] if ev["kind"] == "final")
+        pages.append(page["raw_chunk"])
+        offset = page["next_offset"]
+        if not page["truncated"]:
+            break
+    joined = "".join(pages)
+    r.check("T11 transcript small-chunk UTF-8 and cross-boundary key redaction",
+            len(pages) > 10 and "\ufffd" not in joined and SECRET not in joined
+            and "进展气泡🚀" in joined and final_count_before_last == 0)
+
+
+def t11(r, temp):
+    from codex_pool import CodexSwarmPool, discover_codex_binary
+
+    start = time.perf_counter()
+    _t11_gates(r, temp)
+    ws = temp / "codex-work"
+    (ws / "docs").mkdir(parents=True)
+    (ws / "docs/STATE.md").write_text("# E2E project state\n\n" + "Verified isolated project facts.\n" * 8,
+                                     encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(ws)], check=True, timeout=10)
+    pool = CodexSwarmPool(data_dir=temp / "codex-data")
+    stub_cmd, log = codex_stub(temp)
+    with patch.dict(os.environ, {"CODEX_BIN": stub_cmd}), pool._executor:
+        if discover_codex_binary() != stub_cmd:
+            raise RuntimeError("Isolated Codex stub not selected")
+        _t11_routing(r, pool, ws)
+        _t11_workers(r, pool, ws, log)
+        _t11_research(r, pool, temp / "codex-research", log)
+        _t11_transcript(r, pool, ws)
+    r.metrics["t11_ms"] = elapsed_ms(start)
 
 
 def main():
@@ -735,6 +1722,11 @@ def main():
                     print("SKIP T6 (--skip-ui-bundle)")
                 else:
                     r.run("T6 frontend", t6, temp)
+                r.run("T7 Agy CLI channel", t7_t8, temp)
+                r.run("T7 logged-out Agy status", t7_logged_out, temp)
+                r.run("T9 standalone HTTP and read-only LAN", t9_http, temp)
+                r.run("T10 v1.5 artifacts and manifest", t10)
+                r.run("T11 swarm speed and quality upgrades", t11, temp)
     except Exception as exc:
         r.check("suite setup/cleanup", False, str(exc))
     return r.finish()

@@ -13,6 +13,7 @@ import concurrent.futures
 import http.server
 import json
 import os
+import socket
 import sys
 import threading
 import webbrowser
@@ -26,6 +27,7 @@ PLUGIN_ROOT = Path(os.environ.get("SWARM_PLUGIN_ROOT") or SERVER_DIR.parent).res
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+from advisor_gate import ALLOWED_GATES  # noqa: E402
 from codex_pool import CodexSwarmPool  # noqa: E402
 from config import (  # noqa: E402
     PLUGIN_VERSION,
@@ -56,6 +58,15 @@ APP_ONLY_META = {
         "visibility": ["app"],
     }
 }
+
+TRIBODY_ACTIONS = (
+    "refresh_agy", "reserve_gate", "consult_advisor",
+    "create_decision", "resolve_decision", "dismiss_decision",
+)
+TRIBODY_STRING_FIELDS = (
+    "event_id", "gate", "reason", "user_goal", "verified_facts", "option_a", "option_b",
+    "model_id", "workspace_dir", "question", "recommended", "task_id", "decision_id", "chosen",
+)
 
 
 def _file_uri_to_local_path(uri: str) -> str:
@@ -113,14 +124,16 @@ class SwarmMcpDispatcher:
                 "codex_enabled": boolean,
                 "service_tier": {"type": "string", "enum": ["fast", "ultrafast", "default"]},
             }, meta=PANE_META),
-            tool("dispatch_swarm_tasks", "派发单个或并行任务。work/resume 需提供 owned_paths。", {
+            tool("dispatch_swarm_tasks", "派发单个或并行任务。work/resume 需提供 owned_paths；consult 为自动顾问关口请示（需提供 gate）。", {
                 "workspace_dir": string, "state_doc_path": string, "wait": boolean,
                 "tasks": {"type": "array", "items": {"type": "object", "properties": {
                     "title": string, "prompt": string,
-                    "mode": {"type": "string", "enum": ["work", "resume", "research", "check"]},
+                    "mode": {"type": "string", "enum": ["work", "resume", "research", "check", "consult"]},
                     "owned_paths": strings, "acceptance_criteria": string, "slot_id": string,
                     "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
                     "resume_session_id": string,
+                    "gate": {"type": "string", "enum": list(ALLOWED_GATES)},
+                    "override": boolean,
                 }, "required": ["title", "prompt"]}},
             }, ["workspace_dir", "tasks"]),
             tool("codex_review_changes", "以只读方式审查工作区改动。", {
@@ -154,11 +167,18 @@ class SwarmMcpDispatcher:
             }, ["slot_id"], APP_ONLY_META),
             tool("app_run_direct_task", "UI 内部：提交面板任务。", {"payload": {"type": "object", "minProperties": 1, "properties": {
                 "title": string, "slot_id": {"type": "string"}, "mode": {"type": "string", "enum": ["work", "review", "research", "resume", "check"]}, "workspace_dir": string,
-                "owned_paths": string, "prompt": string, "wait": boolean,
+                "owned_paths": string, "prompt": string, "wait": boolean, "model_override": string,
             }}}, ["payload"], APP_ONLY_META),
-            tool("app_manage_task_or_lock", "UI 内部：取消任务或管理领地锁。", {
-                "action": {"type": "string", "enum": ["cancel_task", "release_lock", "clear_locks"]},
+            tool("app_manage_tribody", "UI 内部：刷新 Agy 状态、管理顾问关口与待拍板事项。", {
+                "action": {"type": "string", "enum": list(TRIBODY_ACTIONS)},
+                **{key: string for key in TRIBODY_STRING_FIELDS},
+                "override": boolean, "execute": boolean, "options": strings,
+            }, ["action"], meta=APP_ONLY_META),
+            tool("app_manage_task_or_lock", "UI 内部：读取任务记录、取消任务或管理领地锁。", {
+                "action": {"type": "string", "enum": ["cancel_task", "release_lock", "clear_locks", "get_task_transcript"]},
                 "target_id": string,
+                "offset": {"type": "integer", "minimum": 0},
+                "max_bytes": {"type": "integer", "minimum": 1, "maximum": 524288},
             }, ["action"], APP_ONLY_META),
             tool("app_manage_state_doc", "UI 内部：管理项目账本和工作区。", {
                 "action": {"type": "string", "enum": ["inspect", "scan_init", "pick_folder", "pick_folder_async", "dismiss_new_ws", "clear", "remove_recent"]},
@@ -168,7 +188,15 @@ class SwarmMcpDispatcher:
 
         return model_tools + app_tools if client_supports_ui else model_tools
 
-    def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    def call_tool(self, name: str, args: Any) -> Dict[str, Any]:
+        def invalid(error: Dict[str, Any]) -> Dict[str, Any]:
+            return self._tool_result(error["error"], error, is_error=True)
+
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return invalid(make_error("INVALID_ARGUMENT", "arguments 必须为 JSON 对象"))
+
         allowed: Dict[str, set] = {
             "open_swarm_console": {"refresh_quotas", "workspace_dir", "state_action", "state_doc_path", "overwrite_state", "ide_workspaces", "codex_enabled", "service_tier"},
             "dispatch_swarm_tasks": {"workspace_dir", "state_doc_path", "wait", "tasks"},
@@ -182,7 +210,8 @@ class SwarmMcpDispatcher:
             "app_fetch_api_models": {"auth_mode", "base_url", "api_key", "slot_id"},
             "app_save_api_slot": {"slot_id", "display_name", "auth_mode", "api_base_url", "api_key", "api_model", "available_models"},
             "app_run_direct_task": {"payload"},
-            "app_manage_task_or_lock": {"action", "target_id"},
+            "app_manage_tribody": {"action", "override", "execute", "options", *TRIBODY_STRING_FIELDS},
+            "app_manage_task_or_lock": {"action", "target_id", "offset", "max_bytes"},
             "app_manage_state_doc": {"action", "workspace_dir", "state_doc_path", "overwrite"},
         }
         required = {
@@ -190,18 +219,15 @@ class SwarmMcpDispatcher:
             "codex_review_changes": {"workspace_dir"},
             "manage_territory_lock": {"action", "task_id"},
             "app_manage_slot": {"action"}, "app_save_api_slot": {"slot_id"},
+            "app_manage_tribody": {"action"},
             "app_manage_task_or_lock": {"action"}, "app_manage_state_doc": {"action"},
         }
-
-        def invalid(error: Dict[str, Any]) -> Dict[str, Any]:
-            return self._tool_result(error["error"], error, is_error=True)
 
         def is_string_list(value: Any) -> bool:
             return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
         if name not in allowed:
             return invalid(make_error("INVALID_ARGUMENT", f"未知工具: {name}"))
-        args = args if args is not None else {}
         err = validate_known_keys(args, allowed[name], name)
         if err:
             return invalid(err)
@@ -216,7 +242,8 @@ class SwarmMcpDispatcher:
             ("app_manage_slot", "action"): {"add", "remove", "set_default", "login", "login_link", "cancel_login", "logout", "refresh", "fetch_models", "update_model"},
             ("app_fetch_api_models", "auth_mode"): {"openai_api", "custom_api"},
             ("app_save_api_slot", "auth_mode"): {"openai_api", "custom_api"},
-            ("app_manage_task_or_lock", "action"): {"cancel_task", "release_lock", "clear_locks"},
+            ("app_manage_tribody", "action"): set(TRIBODY_ACTIONS),
+            ("app_manage_task_or_lock", "action"): {"cancel_task", "release_lock", "clear_locks", "get_task_transcript"},
             ("app_manage_state_doc", "action"): {"inspect", "scan_init", "pick_folder", "pick_folder_async", "dismiss_new_ws", "clear", "remove_recent"},
         }
         for (tool_name, key), choices in enum_specs.items():
@@ -239,6 +266,7 @@ class SwarmMcpDispatcher:
         bool_params = {
             "open_swarm_console": ("refresh_quotas", "overwrite_state", "codex_enabled"),
             "dispatch_swarm_tasks": ("wait",),
+            "app_manage_tribody": ("override", "execute"),
         }
         for key in bool_params.get(name, ()):
             if key in args and not isinstance(args[key], bool):
@@ -251,25 +279,31 @@ class SwarmMcpDispatcher:
 
         acquire = name == "manage_territory_lock" and args["action"] == "acquire"
         workspace = None
-        if name in ("dispatch_swarm_tasks", "codex_review_changes") or acquire:
+        workspace_str = ""
+        if name == "codex_review_changes" or acquire:
             raw_workspace = args.get("workspace_dir")
             workspace = resolve_workspace_directory(raw_workspace)
             if workspace is None:
                 return invalid(make_error("INVALID_ARGUMENT", f"workspace_dir 无效或目录不存在: '{raw_workspace}'"))
+            workspace_str = str(workspace)
 
         if name == "dispatch_swarm_tasks":
             tasks = args.get("tasks")
             if not isinstance(tasks, list) or not tasks:
                 return invalid(make_error("INVALID_ARGUMENT", "tasks 必须为非空任务数组"))
             for idx, task in enumerate(tasks):
-                err = validate_known_keys(task, {"title", "prompt", "mode", "owned_paths", "acceptance_criteria", "slot_id", "complexity", "resume_session_id"}, f"tasks[{idx}]")
+                err = validate_known_keys(
+                    task,
+                    {"title", "prompt", "mode", "owned_paths", "acceptance_criteria", "slot_id", "complexity", "resume_session_id", "gate", "override"},
+                    f"tasks[{idx}]",
+                )
                 if err:
                     return invalid(err)
                 missing_task = {"title", "prompt"} - set(task)
                 if missing_task:
                     return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}] 缺少必填参数: {', '.join(sorted(missing_task))}"))
                 mode = task.get("mode", "work")
-                err = validate_enum(mode, {"work", "resume", "research", "check"}, f"tasks[{idx}].mode")
+                err = validate_enum(mode, {"work", "resume", "research", "check", "consult"}, f"tasks[{idx}].mode")
                 if err:
                     return invalid(err)
                 owned = task.get("owned_paths")
@@ -277,10 +311,34 @@ class SwarmMcpDispatcher:
                     return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}].owned_paths 必须为字符串数组"))
                 if mode in ("work", "resume") and not owned:
                     return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}] 的 {mode} 模式必须提供非空 owned_paths"))
+                if mode == "consult":
+                    err = validate_enum(task.get("gate"), ALLOWED_GATES, f"tasks[{idx}].gate")
+                    if err:
+                        return invalid(err)
+                    if not isinstance(task.get("prompt"), str) or not task["prompt"].strip():
+                        return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}].prompt 必须为非空字符串"))
+                elif "gate" in task:
+                    err = validate_enum(task.get("gate"), ALLOWED_GATES, f"tasks[{idx}].gate")
+                    if err:
+                        return invalid(err)
+                if "override" in task and not isinstance(task["override"], bool):
+                    return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}].override 必须为布尔值"))
                 if "complexity" in task:
                     err = validate_enum(task["complexity"], {"low", "medium", "high"}, f"tasks[{idx}].complexity")
                     if err:
                         return invalid(err)
+            raw_workspace = args.get("workspace_dir")
+            if (
+                isinstance(raw_workspace, str)
+                and not raw_workspace.strip()
+                and all(task.get("mode") in ("check", "consult") for task in tasks)
+            ):
+                workspace_str = ""
+            else:
+                workspace = resolve_workspace_directory(raw_workspace)
+                if workspace is None:
+                    return invalid(make_error("INVALID_ARGUMENT", f"workspace_dir 无效或目录不存在: '{raw_workspace}'"))
+                workspace_str = str(workspace)
 
         if name == "manage_territory_lock":
             tid = args["task_id"]
@@ -297,13 +355,24 @@ class SwarmMcpDispatcher:
             if "payload" not in args or not isinstance(args["payload"], dict) or not args["payload"]:
                 return invalid(make_error("INVALID_ARGUMENT", "payload 必须为非空字典"))
             payload = args["payload"]
-            err = validate_known_keys(payload, {"title", "slot_id", "mode", "workspace_dir", "owned_paths", "prompt", "wait"}, "payload")
+            err = validate_known_keys(payload, {"title", "slot_id", "mode", "workspace_dir", "owned_paths", "prompt", "wait", "model_override"}, "payload")
             if err:
                 return invalid(err)
+            if "model_override" in payload and not isinstance(payload["model_override"], str):
+                return invalid(make_error("INVALID_ARGUMENT", "payload.model_override 必须为字符串"))
+            if "wait" in payload and not isinstance(payload["wait"], bool):
+                return invalid(make_error("INVALID_ARGUMENT", "payload.wait 必须为布尔值"))
             if "mode" in payload:
                 err = validate_enum(payload["mode"], {"work", "review", "research", "resume", "check"}, "payload.mode")
                 if err:
                     return invalid(err)
+
+        if name == "app_manage_tribody":
+            if "options" in args and not is_string_list(args["options"]):
+                return invalid(make_error("INVALID_ARGUMENT", "options 必须为字符串数组"))
+            for key in TRIBODY_STRING_FIELDS:
+                if key in args and not isinstance(args[key], str):
+                    return invalid(make_error("INVALID_ARGUMENT", f"{key} 必须为字符串"))
 
         if name == "open_swarm_console":
             if "codex_enabled" in args or "service_tier" in args:
@@ -331,7 +400,8 @@ class SwarmMcpDispatcher:
                     f"项目：{settings.get('active_workspace_dir') or '未绑定'}，账本：{ps.get('status_label', '未设置')}；"
                     f"引擎：{'Codex 混合' if settings.get('codex_enabled') else 'Antigravity 原生'} / {settings.get('service_tier')}；"
                     f"账号：{summary.get('connected_slots', 0)}/{summary.get('total_slots', 0)}；"
-                    f"活跃任务：{summary.get('active_tasks', 0)}，领地锁：{len(snap.get('locks', []))}。")
+                    f"活跃任务：{summary.get('active_tasks', 0)}，领地锁：{len(snap.get('locks', []))}。"
+                    f"自动顾问：{'开启' if settings.get('auto_advisor_enabled', True) else '关闭'}（{settings.get('advisor_model') or '未选模型'}）。")
             return self._tool_result(text, snap)
 
         if name == "dispatch_swarm_tasks":
@@ -340,16 +410,18 @@ class SwarmMcpDispatcher:
                 task = tasks[0]
                 res = self.pool.start_task(
                     title=str(task["title"]), prompt=str(task["prompt"]),
-                    workspace_dir=str(workspace), mode=str(task.get("mode") or "work"),
+                    workspace_dir=workspace_str, mode=str(task.get("mode") or "work"),
                     owned_paths=task.get("owned_paths"),
                     state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"),
                     acceptance_criteria=str(task.get("acceptance_criteria") or ""),
                     preferred_slot_id=str(task.get("slot_id") or "auto"),
                     resume_session_id=str(task.get("resume_session_id") or ""),
                     complexity=str(task.get("complexity") or "medium"), wait=True,
+                    gate=str(task.get("gate") or ""),
+                    override=bool(task.get("override", False)),
                 )
             else:
-                res = self.pool.dispatch_parallel_swarm(tasks, str(workspace), str(args.get("state_doc_path") or "docs/STATE.md"), args.get("wait", False))
+                res = self.pool.dispatch_parallel_swarm(tasks, workspace_str, str(args.get("state_doc_path") or "docs/STATE.md"), args.get("wait", False))
             return self._tool_result(json.dumps(res, ensure_ascii=False, indent=2), res, is_error=not res.get("ok", False))
 
         if name == "codex_review_changes":
@@ -408,7 +480,12 @@ class SwarmMcpDispatcher:
             elif act == "cancel_login": op = self.pool.cancel_slot_login(sid)
             elif act == "logout": op = self.pool.logout_slot(sid)
             elif act == "refresh": op = self.pool.refresh_slot(sid)
-            elif act == "fetch_models": op = self.pool.fetch_api_models(slot_id=sid)
+            elif act == "fetch_models":
+                slot_obj = self.pool.slots.get(sid)
+                if slot_obj and slot_obj.auth_mode not in ("openai_api", "custom_api"):
+                    op = self.pool.fetch_oauth_slot_models(sid)
+                else:
+                    op = self.pool.fetch_api_models(slot_id=sid)
             else: op = self.pool.update_slot_model(sid, str(args.get("model") or ""))
             snap = self.pool.get_dashboard_snapshot(); snap["operation"] = op
             return self._tool_result(op.get("message") or op.get("error") or "done", snap, is_error=not op.get("ok", False))
@@ -422,9 +499,32 @@ class SwarmMcpDispatcher:
             mode = str(p.get("mode") or "check")
             raw_owned = p.get("owned_paths")
             owned = [x.strip() for x in raw_owned.split(",") if x.strip()] if isinstance(raw_owned, str) else raw_owned
-            op = self.pool.start_task(title=str(p.get("title") or f"面板直连-{mode}"), prompt=str(p.get("prompt") or "只回复这一句: GPT 已接通"), workspace_dir=p.get("workspace_dir", ""), mode=mode, owned_paths=owned, preferred_slot_id=str(p.get("slot_id") or "auto"), wait=bool(p.get("wait", mode == "check")))
+            op = self.pool.start_task(
+                title=str(p.get("title") or f"面板直连-{mode}"),
+                prompt=str(p.get("prompt") or "只回复这一句: GPT 已接通"),
+                workspace_dir=p.get("workspace_dir", ""), mode=mode, owned_paths=owned,
+                preferred_slot_id=str(p.get("slot_id") or "auto"),
+                wait=bool(p.get("wait", mode == "check")),
+                model_override=str(p.get("model_override") or ""),
+            )
+        elif name == "app_manage_tribody":
+            op = self._manage_tribody(args)
         elif name == "app_manage_task_or_lock":
-            act, tid = args["action"], str(args.get("target_id") or "")
+            act, tid = args["action"], args.get("target_id")
+            if act == "get_task_transcript":
+                if not isinstance(tid, str) or not tid.strip():
+                    return invalid(make_error("INVALID_ARGUMENT", "target_id 必须为非空字符串"))
+                offset = args.get("offset", 0)
+                if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                    return invalid(make_error("INVALID_ARGUMENT", "offset 必须为非负整数"))
+                max_bytes = args.get("max_bytes", 65536)
+                if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or not 1 <= max_bytes <= 524288:
+                    return invalid(make_error("INVALID_ARGUMENT", "max_bytes 必须为 1 到 524288 之间的整数"))
+                res = self.pool.get_task_transcript(tid.strip(), offset=offset, max_bytes=max_bytes)
+                return self._tool_result(res.get("error") or "ok", res, is_error=not res.get("ok", True))
+            if "offset" in args or "max_bytes" in args:
+                return invalid(make_error("INVALID_ARGUMENT", "offset 和 max_bytes 仅适用于 get_task_transcript"))
+            tid = str(tid or "")
             if act == "cancel_task": op = self.pool.cancel_task(tid)
             elif act == "release_lock": op = {"ok": self.pool.locks.force_release(tid)}
             else: op = {"ok": True, "cleared": self.pool.locks.clear_all_locks()}
@@ -433,6 +533,56 @@ class SwarmMcpDispatcher:
         snap = self.pool.get_dashboard_snapshot()
         snap["operation"] = op
         return self._tool_result(op.get("message") or op.get("error") or "ok", snap, is_error=not op.get("ok", True))
+
+    def _manage_tribody(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        action = args["action"]
+        if action == "refresh_agy":
+            st = self.pool.get_agy_status(force=True, refresh_if_stale=True)
+            return {
+                "ok": bool(st.get("logged_in")),
+                "agy_status": st,
+                "message": "已刷新本机 Antigravity CLI 模型与额度" if st.get("logged_in") else "",
+                "error": "" if st.get("logged_in") else (
+                    st.get("error") or "本机 agy CLI 尚未登录，请先在终端执行 agy 完成登录"
+                ),
+            }
+        if action == "reserve_gate":
+            agy_st = self.pool.get_agy_status(force=False, refresh_if_stale=False)
+            claude = agy_st.get("claude") or {}
+            percentages = (claude.get("weekly_remaining_pct"), claude.get("five_hour_remaining_pct"))
+            claude_pct = min((pct for pct in percentages if pct is not None), default=None)
+            return self.pool.tribody.reserve_gate(
+                event_id=str(args.get("event_id") or ""),
+                gate=str(args.get("gate") or ""),
+                reason=str(args.get("reason") or ""),
+                override=bool(args.get("override", False)),
+                advisor_pct=claude_pct,
+                project=str(args.get("workspace_dir") or self.pool.settings.get("active_workspace_dir") or ""),
+            )
+        if action == "consult_advisor":
+            return self.pool.consult_advisor(
+                gate=str(args.get("gate") or ""),
+                user_goal=str(args.get("user_goal") or ""),
+                verified_facts=str(args.get("verified_facts") or ""),
+                option_a=str(args.get("option_a") or ""),
+                option_b=str(args.get("option_b") or ""),
+                override=bool(args.get("override", False)),
+                execute=bool(args.get("execute", False)),
+                model_id=str(args.get("model_id") or ""),
+                workspace_dir=str(args.get("workspace_dir") or ""),
+                event_id=str(args.get("event_id") or ""),
+            )
+        if action == "create_decision":
+            return self.pool.tribody.create_decision(
+                question=args.get("question", ""),
+                options=args.get("options", []),
+                recommended=str(args.get("recommended") or ""),
+                task_id=str(args.get("task_id") or ""),
+            )
+        decision_id = str(args.get("decision_id") or "")
+        if action == "resolve_decision":
+            return self.pool.tribody.resolve_decision(decision_id=decision_id, chosen=args.get("chosen", ""))
+        return self.pool.tribody.dismiss_decision(decision_id=decision_id)
 
     @staticmethod
     def _tool_result(text: str, structured: Dict[str, Any], is_error: bool = False) -> Dict[str, Any]:
@@ -603,8 +753,8 @@ class StdioMcpServer:
 
             elif method == "tools/call":
                 tname = str(params.get("name") or "")
-                targs = dict(params.get("arguments") or {})
-                res = self.dispatcher.call_tool(tname, targs)
+                raw_args = params.get("arguments")
+                res = self.dispatcher.call_tool(tname, {} if raw_args is None else raw_args)
                 self._send({"jsonrpc": "2.0", "id": req_id, "result": res})
 
             elif method == "resources/list":
@@ -671,38 +821,129 @@ class StdioMcpServer:
 # ---------------- Standalone Local Browser Console Mode ----------------
 
 
-def run_standalone_http(dispatcher: SwarmMcpDispatcher, port: int, open_browser: bool = True) -> None:
+def _discover_lan_ipv4() -> List[str]:
+    addresses = set()
+    try:
+        for _, _, _, _, address in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addresses.add(address[0])
+    except OSError:
+        pass
+    try:
+        # A UDP connect selects the outgoing interface without sending a packet.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))
+            addresses.add(sock.getsockname()[0])
+    except OSError:
+        pass
+    return sorted(ip for ip in addresses if not ip.startswith(("127.", "169.254.")))
+
+
+def _is_loopback_ip(ip: str) -> bool:
+    return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+def _is_read_only_allowed_tool(name: Any, args: Any) -> bool:
+    return name == "app_get_dashboard" or (
+        name == "app_manage_task_or_lock"
+        and isinstance(args, dict)
+        and args.get("action") == "get_task_transcript"
+    )
+
+
+def run_standalone_http(
+    dispatcher: SwarmMcpDispatcher, port: int, open_browser: bool = True,
+    lan: bool = False, read_only_lan: bool = False,
+) -> None:
+    manifest = {
+        "name": "GPT 蜂群控制台",
+        "short_name": "蜂群控制台",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#09090B",
+        "theme_color": "#09090B",
+        "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml"}],
+    }
+    favicon = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        '<rect width="64" height="64" rx="14" fill="#09090B"/>'
+        '<path d="M32 10 51 21v22L32 54 13 43V21Z" fill="none" stroke="#A78BFA" stroke-width="4"/>'
+        '<circle cx="32" cy="32" r="8" fill="#A78BFA"/></svg>'
+    )
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
+        def _send_body(self, status: int, content_type: str, body: str) -> None:
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_json(self, status: int, payload: Dict[str, Any], content_type: str = "application/json") -> None:
+            self._send_body(status, content_type, json.dumps(payload, ensure_ascii=False))
+
+        def _client_read_only(self) -> bool:
+            return read_only_lan and not _is_loopback_ip(self.client_address[0])
+
         def do_GET(self) -> None:
-            if self.path in ("/", "/index.html", "/console.html"):
-                body = dispatcher.read_ui_html().encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+            path = urlparse(self.path).path
+            if path in ("/", "/index.html", "/console.html", "/orbit", "/widget"):
+                self._send_body(200, "text/html", dispatcher.read_ui_html())
+            elif path == "/manifest.webmanifest":
+                self._send_json(200, manifest, "application/manifest+json")
+            elif path == "/favicon.svg":
+                self._send_body(200, "image/svg+xml", favicon)
+            elif path == "/api/lan-info":
+                lan_urls = [f"http://{ip}:{port}" for ip in _discover_lan_ipv4()] if lan else []
+                self._send_json(200, {
+                    "ok": True,
+                    "lan_enabled": lan,
+                    "read_only_lan": read_only_lan,
+                    "client_read_only": self._client_read_only(),
+                    "port": port,
+                    "local_url": url,
+                    "lan_urls": lan_urls,
+                    "orbit_urls": [f"{base}/orbit" for base in lan_urls],
+                    "widget_urls": [f"{base}/widget" for base in lan_urls],
+                })
+            elif path == "/api/state":
+                self._send_json(200, dispatcher.pool.get_dashboard_snapshot())
             else:
                 self.send_error(404)
 
         def do_POST(self) -> None:
-            if self.path == "/api/tool":
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length).decode("utf-8", errors="replace")
-                req = json.loads(raw) if raw else {}
-                res = dispatcher.call_tool(str(req.get("name") or ""), dict(req.get("arguments") or {}))
-                out = json.dumps(res, ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(out)))
-                self.end_headers()
-                self.wfile.write(out)
-            else:
+            if urlparse(self.path).path != "/api/tool":
                 self.send_error(404)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0:
+                    raise ValueError("invalid content length")
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(req, dict):
+                    raise ValueError("expected JSON object")
+            except ValueError:
+                self._send_json(400, make_error("INVALID_ARGUMENT", "请求体必须为有效的 UTF-8 JSON 对象"))
+                return
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            if self._client_read_only() and not _is_read_only_allowed_tool(req.get("name"), req.get("arguments")):
+                self._send_json(403, make_error(
+                    "READ_ONLY_LAN", "局域网只读监工模式已开启，远端设备禁止修改设置或派发任务",
+                    isError=True,
+                ))
+                return
+
+            name = str(req.get("name") or "")
+            raw_args = req.get("arguments")
+            self._send_json(200, dispatcher.call_tool(name, {} if raw_args is None else raw_args))
+
+    host = "0.0.0.0" if lan else "127.0.0.1"
+    srv = http.server.ThreadingHTTPServer((host, port), Handler)
+    port = srv.server_address[1]
     url = f"http://127.0.0.1:{port}"
     print(f"[Swarm Company Console] 独立本地控制台已启动: {url}", flush=True)
     if open_browser:
@@ -715,10 +956,14 @@ def run_standalone_http(dispatcher: SwarmMcpDispatcher, port: int, open_browser:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Swarm Company Hub MCP Server & Console")
-    parser.add_argument("--standalone-http", type=int, default=0, help="在指定本地端口启动浏览器可视化控制台")
+    parser.add_argument("--standalone-http", type=int, default=None, help="在指定本地端口启动浏览器可视化控制台")
     parser.add_argument("--no-browser", action="store_true", help="独立 HTTP 模式下不自动弹出浏览器")
+    parser.add_argument("--lan", action="store_true", help="允许局域网设备访问独立控制台")
+    parser.add_argument("--read-only-lan", action="store_true", help="将局域网客户端限制为只读监工")
     parser.add_argument("--self-test", action="store_true", help="运行服务端模块自检并退出")
     args = parser.parse_args()
+    if args.standalone_http is not None and not (1 <= args.standalone_http <= 65535):
+        parser.error("--standalone-http 端口必须为 1 到 65535 之间的整数")
 
     pool = CodexSwarmPool(resolve_data_dir())
     dispatcher = SwarmMcpDispatcher(pool)
@@ -728,9 +973,12 @@ def main() -> None:
         print(json.dumps(snap["structuredContent"]["summary"], ensure_ascii=False))
         return
 
-    if args.standalone_http > 0:
+    if args.standalone_http is not None:
         pool.refresh_all_slots()
-        run_standalone_http(dispatcher, args.standalone_http, open_browser=not args.no_browser)
+        run_standalone_http(
+            dispatcher, args.standalone_http, open_browser=not args.no_browser,
+            lan=args.lan, read_only_lan=args.read_only_lan,
+        )
         return
 
     # Refresh builtin slot asynchronously in background so MCP startup is instantaneous (<30ms)

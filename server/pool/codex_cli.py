@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
@@ -155,6 +156,8 @@ class _CodexAppServer:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -221,10 +224,106 @@ class _CodexAppServer:
         return True
 
 
+def _read_codex_home_fallback_models(codex_home: Path) -> List[str]:
+    """Read local Codex config.toml default model and optional catalog/cache JSON."""
+    found: List[str] = []
+    seen = set()
+
+    def add(mid: Any) -> None:
+        s = str(mid or "").strip()
+        if s and s != "cli-default" and s not in seen:
+            seen.add(s)
+            found.append(s)
+
+    catalog_candidates: List[Path] = []
+    cfg_file = codex_home / "config.toml"
+    if cfg_file.is_file():
+        try:
+            in_section = False
+            for raw_line in cfg_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("["):
+                    in_section = True
+                    continue
+                if in_section:
+                    continue
+                m_model = re.match(r'^model\s*=\s*["\']([^"\']+)["\']', line)
+                if m_model:
+                    add(m_model.group(1))
+                m_cat = re.match(r'^model_catalog_json\s*=\s*["\']([^"\']+)["\']', line)
+                if m_cat:
+                    p = Path(m_cat.group(1))
+                    catalog_candidates.append(p if p.is_absolute() else (codex_home / p))
+        except Exception:
+            pass
+
+    catalog_candidates.append(codex_home / "models_cache.json")
+    for cat_path in catalog_candidates:
+        if not cat_path.is_file():
+            continue
+        try:
+            data = json.loads(cat_path.read_text(encoding="utf-8", errors="replace"))
+            items = data.get("models") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if isinstance(item, dict):
+                    if item.get("hidden") is True or str(item.get("visibility") or "").lower() == "hide":
+                        continue
+                    add(item.get("slug") or item.get("id") or item.get("model") or item.get("name"))
+                elif isinstance(item, str):
+                    add(item)
+            if len(found) > 1:
+                break
+        except Exception:
+            continue
+    return found
+
+
+def _extract_app_server_models(models_msgs: List[Any], codex_home: Optional[Path] = None) -> List[str]:
+    """Extract visible model IDs from codex app-server model/list responses with local fallback."""
+    found: List[str] = []
+    seen = set()
+
+    def add(mid: Any) -> None:
+        s = str(mid or "").strip()
+        if s and s != "cli-default" and s not in seen:
+            seen.add(s)
+            found.append(s)
+
+    for msg in models_msgs:
+        if not isinstance(msg, dict):
+            continue
+        res = msg.get("result")
+        if not isinstance(res, dict):
+            continue
+        items = res.get("data")
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if item.get("hidden") is True:
+                continue
+            add(item.get("id") or item.get("model"))
+
+    if codex_home is not None:
+        local_models = _read_codex_home_fallback_models(codex_home)
+        if not found:
+            for mid in local_models:
+                add(mid)
+        elif local_models:
+            # Ensure the user's configured default model in config.toml is included
+            add(local_models[0])
+    return found
+
+
 class CodexCliMixin:
 
     def _query_app_server_quota(self, codex_bin: str, slot: AccountSlot) -> Dict[str, Any]:
-        """Speak JSON-RPC over stdio to `codex app-server` to read live account & 7-day quota."""
+        """Speak JSON-RPC over stdio to `codex app-server` to read live account, quota & models."""
         Path(slot.codex_home).mkdir(parents=True, exist_ok=True)
         env = self._slot_env(slot)
 
@@ -238,25 +337,117 @@ class CodexCliMixin:
             session.initialize(timeout=5.0, require_reply=False)
             session.send({"id": 2, "method": "account/read", "params": {}})
             session.send({"id": 3, "method": "account/rateLimits/read", "params": {}})
+            session.send({"id": 4, "method": "model/list", "params": {"limit": 200}})
             session.wait_for(2, 3, timeout=6.0)
+            if 4 not in session.responses:
+                session.wait_for(4, timeout=0.8)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
         finally:
             try:
                 if proc.stdin:
                     proc.stdin.close()
-                proc.terminate()
-                proc.wait(timeout=1.5)
+                proc.wait(timeout=1.2)
             except Exception:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
                 except Exception:
-                    pass
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
 
         return {
             "ok": True,
             "account_msg": session.responses.get(2, {}),
             "limits_msg": session.responses.get(3, {}),
+            "models_msg": session.responses.get(4, {}),
+        }
+
+    def fetch_oauth_slot_models(self, slot_id: str) -> Dict[str, Any]:
+        """Fetch live models for local-default / OAuth Codex slot via `codex app-server` model/list."""
+        with self._mutex:
+            slot = self.slots.get(slot_id)
+        if not slot:
+            return {"ok": False, "error": f"槽位不存在: {slot_id}"}
+
+        codex_home = Path(slot.codex_home)
+        codex_home.mkdir(parents=True, exist_ok=True)
+        codex_bin = discover_codex_binary()
+        models_msgs: List[Any] = []
+        rpc_err = ""
+
+        if codex_bin:
+            env = self._slot_env(slot)
+            try:
+                session = _CodexAppServer(codex_bin, env)
+            except Exception as exc:
+                rpc_err = f"无法启动 codex app-server: {exc}"
+                session = None
+            if session is not None:
+                proc = session.proc
+                try:
+                    session.initialize(timeout=5.0, require_reply=False)
+                    cursor: Optional[str] = None
+                    for page in range(5):
+                        req_id = 10 + page
+                        params: Dict[str, Any] = {"limit": 200}
+                        if cursor:
+                            params["cursor"] = cursor
+                        session.send({"id": req_id, "method": "model/list", "params": params})
+                        if not session.wait_for(req_id, timeout=6.0):
+                            if page == 0:
+                                rpc_err = "codex app-server model/list 超时"
+                            break
+                        msg = session.responses.get(req_id, {})
+                        models_msgs.append(msg)
+                        res = msg.get("result") if isinstance(msg, dict) else None
+                        cursor = res.get("nextCursor") if isinstance(res, dict) else None
+                        if not cursor:
+                            break
+                except Exception as exc:
+                    rpc_err = str(exc)
+                finally:
+                    try:
+                        if proc.stdin:
+                            proc.stdin.close()
+                        proc.terminate()
+                        proc.wait(timeout=1.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+
+        found = _extract_app_server_models(models_msgs, codex_home)
+        if not found:
+            detail = rpc_err or ("未检测到本机 Codex CLI" if not codex_bin else "未从本机 Codex 探测到可用模型")
+            return {"ok": False, "models": [], "error": detail}
+
+        with self._mutex:
+            slot = self.slots.get(slot_id)
+            if slot:
+                slot.available_models = found
+                if (codex_home / "auth.json").is_file() or any(
+                    isinstance(m, dict) and isinstance((m.get("result") or {}).get("data"), list) and (m["result"]["data"])
+                    for m in models_msgs
+                ):
+                    slot.logged_in = True
+                    if not slot.plan_type or slot.plan_type == "未登录":
+                        jwt_email, jwt_plan = _decode_jwt_email_and_plan(codex_home / "auth.json")
+                        slot.email = slot.email or jwt_email
+                        slot.plan_type = jwt_plan or "PRO"
+                slot.last_checked_at = time.time()
+                self._save_state()
+                dname = slot.display_name
+            else:
+                dname = slot_id
+        return {
+            "ok": True,
+            "models": found,
+            "count": len(found),
+            "message": f"已为「{dname}」刷新出 {len(found)} 个可用模型",
         }
 
 
@@ -327,6 +518,7 @@ class CodexCliMixin:
         five_h_used = slot.five_hour_used_pct
         five_h_reset = slot.five_hour_resets_at
         last_err = ""
+        probed_models: List[str] = []
 
         if codex_bin:
             # Quick login status probe if auth.json isn't obvious
@@ -336,6 +528,8 @@ class CodexCliMixin:
                     env=self._slot_env(slot),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=5,
                     check=False,
                 )
@@ -347,6 +541,7 @@ class CodexCliMixin:
             if logged_in:
                 rpc = self._query_app_server_quota(codex_bin, slot)
                 if rpc.get("ok"):
+                    probed_models = _extract_app_server_models([rpc.get("models_msg")], Path(slot.codex_home))
                     acc_res = (rpc.get("account_msg") or {}).get("result") or {}
                     account_obj = acc_res.get("account") if isinstance(acc_res, dict) else {}
                     if isinstance(account_obj, dict):
@@ -378,8 +573,11 @@ class CodexCliMixin:
                                 five_h_reset = rst
                 else:
                     last_err = str(rpc.get("error") or "")
+                    probed_models = _extract_app_server_models([], Path(slot.codex_home))
         else:
             last_err = "未检测到本机 Codex 可执行文件（仍可使用纯 Antigravity 原生蜂群模式）"
+            if logged_in:
+                probed_models = _extract_app_server_models([], Path(slot.codex_home))
 
         with self._mutex:
             slot.logged_in = logged_in
@@ -391,6 +589,8 @@ class CodexCliMixin:
                 slot.weekly_resets_at = weekly_reset or "待刷新"
                 slot.five_hour_used_pct = round(five_h_used, 1) if five_h_used is not None else None
                 slot.five_hour_resets_at = five_h_reset
+                if probed_models:
+                    slot.available_models = probed_models
             else:
                 slot.email = ""
                 slot.plan_type = "未登录"

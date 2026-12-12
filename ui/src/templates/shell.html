@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="theme-color" content="#09090B" />
 <title>GPT 蜂群与多账号控制台</title>
 <style>
 /* {{INLINE_CSS}} */
@@ -31,9 +32,31 @@
       <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-logo"/></svg></span>
       <h1 class="app-title">GPT 蜂群与多账号控制台</h1>
       <span id="connBadge" class="pill"><span id="connDot" class="status-dot"></span><span id="connText">连接中</span></span>
+      <span id="readOnlyLanBadge" class="pill pill-amber" hidden>局域网只读监工</span>
     </div>
     <div class="header-actions">
-      <button id="quickToggleEngineBtn" title="切换外部 Codex / API 蜂群">Codex 引擎</button>
+      <div class="tri-pill-wrap">
+        <button id="triPillBtn" type="button" class="tri-pill" aria-expanded="false" aria-controls="triPopover" title="三体速览浮层 (M)">
+          <span class="tri-reading" aria-label="中枢额度未知">--%</span>
+          <span class="tri-reading" aria-label="执行额度未知">--%</span>
+          <span class="tri-reading" aria-label="顾问额度未知">--%</span>
+        </button>
+        <section id="triPopover" class="tri-popover" hidden aria-label="三体速览">
+          <h2 class="card-title">三体速览</h2>
+          <div id="triPopoverRings" class="tri-rings-grid"></div>
+          <h3 class="field-label">待你拍板</h3>
+          <div id="triPopoverDecisions" class="mini-feed"></div>
+          <h3 class="field-label">活跃工蜂</h3>
+          <div id="triPopoverTasks" class="mini-feed"></div>
+          <div class="card-actions">
+            <button id="triPopoverOrbitBtn" type="button" class="btn-sm">独立星盘</button>
+            <button id="triPopoverRefreshBtn" type="button" class="btn-sm">刷新</button>
+          </div>
+        </section>
+      </div>
+      <button id="cmdPaletteBtn" type="button" class="btn-sm" title="快捷指令面板 (Ctrl+K / ⌘K)">⌘K</button>
+      <button id="themeToggleBtn" type="button" class="btn-sm" title="切换深浅主题">主题</button>
+      <button id="lanHintBtn" type="button" class="btn-sm" hidden title="副屏 / iPad 局域网监工">副屏 / LAN</button>
       <button id="refreshAllBtn"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
       <button id="letGeminiDispatchBtn" class="btn-primary">让 Gemini 调度</button>
     </div>
@@ -77,6 +100,14 @@
       <h2 class="live-heading"><span class="status-dot busy" aria-hidden="true"></span><span id="liveHeadingText" aria-live="polite"></span></h2>
       <div id="liveWorkers" class="worker-list"></div>
     </div>
+  </section>
+
+  <section id="tribodyQuotaStrip" class="tri-strip" aria-label="三体实时额度与路由">
+    <div class="card-head">
+      <div id="triRoutingBanner" class="tri-routing" role="status"><span id="triRoutingText">正在同步三体额度...</span><span id="triRoutingBadge" class="pill">SYNC</span></div>
+      <button id="refreshAgyBtn" type="button" class="btn-sm" data-write-action>刷新 Agy 额度</button>
+    </div>
+    <div id="triRingsGrid" class="tri-rings-grid"></div>
   </section>
 
   <!-- 3 Clean Non-Overlapping Tabs -->
@@ -212,6 +243,7 @@
       <div class="card-head" style="margin-bottom:8px;">
         <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-route"/></svg>Model Routing · 模型路由</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="refreshStrategyModelsBtn" type="button" class="btn-sm" data-write-action title="刷新本机默认、API 槽位与 Agy CLI 全部可用模型">刷新全部模型</button>
           <button type="button" class="btn-sm" data-preset="balanced">省额平衡（推荐）</button>
           <button type="button" class="btn-sm" data-preset="economy">极限省钱</button>
           <button type="button" class="btn-sm" data-preset="max">强力全开</button>
@@ -232,6 +264,9 @@
             <option value="medium">思考: medium</option>
             <option value="high">思考: high</option>
             <option value="xhigh">思考: xhigh</option>
+            <option value="max">思考: max (6.x 深度)</option>
+            <option value="ultra">思考: ultra (6.x 极限)</option>
+            <option value="persistent">思考: persistent (6.3-astra 持续深思)</option>
           </select>
         </div>
         <div id="workCustomWrap" style="display:none;margin-top:6px;">
@@ -253,6 +288,9 @@
             <option value="medium">思考: medium</option>
             <option value="high">思考: high</option>
             <option value="xhigh">思考: xhigh</option>
+            <option value="max">思考: max (6.x 深度)</option>
+            <option value="ultra">思考: ultra (6.x 极限)</option>
+            <option value="persistent">思考: persistent (6.3-astra 持续深思)</option>
           </select>
         </div>
         <div id="reviewCustomWrap" style="display:none;margin-top:6px;">
@@ -310,6 +348,41 @@
       <div id="strategyActiveNote" class="ok-note">✓ 正在同步当前生效策略...</div>
     </div>
 
+    <section id="advisorGateCard" class="card">
+      <div class="card-head">
+        <h2 class="card-title">稀缺顾问（Claude）三关口保护与简报请示</h2>
+        <span id="advisorGateStatus" class="pill">关口余 --/3 (5h)</span>
+      </div>
+      <label class="chk-item"><input type="checkbox" role="switch" id="autoAdvisorChk" checked data-write-action /><span>开启自动顾问把关（总指挥遇到 3 类关键关口时自动请顾问）</span></label>
+      <div id="advisorAutoStatus" class="card-meta" style="margin:6px 0 8px;">正在同步自动顾问状态...</div>
+      <div class="form-grid-2">
+        <label><span class="field-label">顾问模型 · Agy Claude</span><select id="advisorModelSelect" style="width:100%;" data-write-action></select></label>
+        <label><span class="field-label">关口类型</span>
+          <select id="advisorGateType">
+            <option value="auto_judge" selected>智能自判（自行判断是否需要把关）</option>
+            <option value="visual_or_tone">视觉/调性定调</option>
+            <option value="major_plan_fork">重大架构分叉</option>
+            <option value="rework_arbitration">2 轮返工后仲裁</option>
+          </select>
+        </label>
+        <label><span class="field-label">老板目标（1–2 句）</span><textarea id="advisorGoalInput" rows="3"></textarea></label>
+        <label><span class="field-label">已核验核心事实（≤10 行）</span><textarea id="advisorFactsInput" rows="3"></textarea></label>
+        <label><span class="field-label">方案 A</span><input id="advisorOptAInput" type="text" /></label>
+        <label><span class="field-label">方案 B</span><input id="advisorOptBInput" type="text" /></label>
+      </div>
+      <label style="display:block;margin-top:8px;"><span class="field-label">重要项目直请顾问名单（逗号分隔目录名或路径，命中自动跳过熔断）</span><input id="mustConsultProjectsInput" type="text" placeholder="例如: my-core-app, swarm-company-hub" data-write-action /></label>
+      <label class="chk-item advisor-override">
+        <input type="checkbox" role="switch" id="advisorOverrideChk" />
+        <span>强制直请顾问，忽略熔断并在账本记录 <code>override=true</code></span>
+      </label>
+      <div class="card-actions">
+        <button id="advisorConsultBtn" type="button" class="btn-primary" data-write-action>请示所选 Agy 顾问</button>
+        <button id="advisorCopyBriefBtn" type="button" data-write-action>预留关口并复制简报</button>
+      </div>
+      <h3 class="field-label">最近关口账本</h3>
+      <div id="advisorGatesList" class="mini-feed"></div>
+    </section>
+
     <!-- Direct Dispatch Card -->
     <div class="card">
       <div class="card-head">
@@ -353,6 +426,28 @@
 
   <!-- TAB 3: Project STATE.md Ledger & Real-time Monitor -->
   <div id="tab-monitor" class="tab-pane">
+    <section id="orbitCard" class="card">
+      <div class="card-head">
+        <h2 class="card-title">3D 协同星盘</h2>
+        <div class="card-actions">
+          <button id="orbitResetBtn" type="button" class="btn-sm">复位</button>
+          <button id="orbitPauseBtn" type="button" class="btn-sm">暂停 / 继续</button>
+          <button id="orbitFullscreenBtn" type="button" class="btn-sm">独立星盘</button>
+        </div>
+      </div>
+      <div class="orbit-stage">
+        <canvas id="orbitCanvas" tabindex="0" aria-label="3D 协同星盘" aria-describedby="orbitMetaHint"></canvas>
+        <aside id="orbitDetailCard" class="orbit-detail" hidden></aside>
+      </div>
+      <div id="orbitMetaHint" class="card-meta">拖拽旋转 · 滚轮缩放 · 点击星球或卫星查看实时任务</div>
+    </section>
+    <section id="decisionsCard" class="card">
+      <div class="card-head">
+        <h2 class="card-title">待你拍板（Pending Decisions）<span id="decisionsPendingCount" class="pill">0 项待定</span></h2>
+        <button id="newDecisionBtn" type="button" class="btn-sm" data-write-action>+ 新建待拍板</button>
+      </div>
+      <div id="decisionsList"></div>
+    </section>
     <!-- Single Source of Truth: Project STATE.md Ledger Card -->
     <div class="card">
       <div class="card-head" style="margin-bottom:6px;">
@@ -409,6 +504,68 @@
       </div>
     </div>
   </div>
+
+  <dialog id="taskTranscriptDrawer" role="dialog" aria-label="工蜂实时进展聊天框" hidden>
+    <div id="taskTranscriptBackdrop" aria-hidden="true" hidden></div>
+    <div class="transcript-panel">
+      <header class="transcript-head">
+        <div class="transcript-row">
+          <strong>工蜂实时进展</strong>
+          <span id="transcriptStatusPill" class="pill"></span>
+          <span id="transcriptElapsedText" class="elapsed"></span>
+          <button id="transcriptCancelBtn" type="button" class="btn-danger btn-sm" data-write-action disabled>终止</button>
+          <button id="transcriptCloseBtn" type="button" class="btn-sm" autofocus>关闭</button>
+        </div>
+        <h2 id="transcriptDrawerTitle"></h2>
+        <div id="transcriptMetaLine"></div>
+        <nav id="transcriptTaskSwitcher" aria-label="切换查看任务" hidden></nav>
+        <div class="transcript-row">
+          <div class="transcript-modes" role="group" aria-label="进展视图">
+            <button id="transcriptModeChatBtn" type="button" class="btn-sm" aria-pressed="true">对话流</button>
+            <button id="transcriptModeRawBtn" type="button" class="btn-sm" aria-pressed="false">原始日志</button>
+          </div>
+          <label class="chk-item"><input id="transcriptAutoScrollChk" type="checkbox" checked />自动滚动到底部</label>
+        </div>
+      </header>
+      <div id="transcriptScrollWrap" tabindex="0" aria-label="任务进展内容">
+        <div id="transcriptChatList"></div>
+        <pre id="transcriptRawPre" hidden></pre>
+      </div>
+      <div id="transcriptFooterHint" role="status"></div>
+    </div>
+  </dialog>
+
+  <dialog id="cmdPaletteDialog" class="cmd-dialog" aria-label="快捷指令面板">
+    <form method="dialog" class="card-head">
+      <h2 class="card-title">快捷指令</h2>
+      <button class="btn-sm">关闭</button>
+    </form>
+    <input id="cmdSearchInput" type="text" aria-label="搜索快捷指令" placeholder="输入快捷指令（回车执行，Esc 关闭）..." autofocus />
+    <div id="cmdList" class="cmd-list"></div>
+  </dialog>
+  <dialog id="lanDialog" aria-label="副屏与局域网地址">
+    <form method="dialog" class="card-head">
+      <h2 class="card-title">副屏 / LAN</h2>
+      <button class="btn-sm">关闭</button>
+    </form>
+    <div id="lanInfoBody">
+      <p>正在读取本机与局域网地址…</p>
+      <p class="card-meta">局域网只读监工模式可查看额度、星盘与任务进度。</p>
+      <nav class="card-actions" aria-label="副屏视图"><a href="/orbit">独立星盘</a><a href="/widget">监工小窗</a></nav>
+    </div>
+  </dialog>
+  <dialog id="decisionDialog" aria-label="新建待拍板事项">
+    <form method="dialog" class="card-head">
+      <h2 class="card-title">新建待拍板事项</h2>
+      <button class="btn-sm">关闭</button>
+    </form>
+    <form class="decision-form">
+      <label><span class="field-label">需要拍板的问题</span><input id="decQuestionInput" type="text" required /></label>
+      <label><span class="field-label">备选项（逗号或换行分隔）</span><textarea id="decOptionsInput" rows="3" required></textarea></label>
+      <label><span class="field-label">推荐项</span><input id="decRecInput" type="text" /></label>
+      <button id="decSubmitBtn" type="button" class="btn-primary" data-write-action>提交待拍板事项</button>
+    </form>
+  </dialog>
 
   <footer class="system-footer">
     <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>

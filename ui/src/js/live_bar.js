@@ -17,7 +17,8 @@
   function scheduleDashboardPoll() {
     if (dashboardPollInFlight || !["mcp_app", "http"].includes(transportMode)) return;
     const pendingLogin = latestSnapshot?.slots?.some(slot => !slot.logged_in && slot.pending_auth_url);
-    const delay = asyncFolderPicking ? 600 : (getLiveWorkers(latestSnapshot).busy || pendingLogin ? 1500 : 5000);
+    const pendingAgy = Boolean(latestSnapshot?.agy_status?.installed && Number(latestSnapshot?.agy_status?.updated_at || 0) <= 0);
+    const delay = asyncFolderPicking ? 600 : (getLiveWorkers(latestSnapshot).busy || pendingLogin || pendingAgy ? 1500 : 5000);
     if (dashboardPollTimer !== null && dashboardPollDelay === delay) return;
     clearTimeout(dashboardPollTimer);
     dashboardPollDelay = delay;
@@ -79,12 +80,14 @@
             </div>
             <div class="worker-actions">
               <span class="elapsed"></span>
+              <button type="button" class="btn-sm" data-task-transcript>看进展</button>
               <button type="button" class="btn-sm" data-live-monitor>查看监控</button>
               <button type="button" class="btn-danger btn-sm" data-task-cancel>终止</button>
             </div>
           </div>
           <div class="log-tail truncate"></div>
         `;
+        row.querySelector("[data-task-transcript]").dataset.taskTranscript = worker.task_id;
         row.querySelector("[data-task-cancel]").dataset.taskCancel = worker.task_id;
       }
       existing.delete(worker.task_id);
@@ -100,14 +103,27 @@
     existing.forEach(row => row.remove());
   }
 
+  let initialUiMtime = null;
+
   function renderSystemStatus(snap, live, connected) {
     const verEl = document.getElementById("footerVersionText");
     if (verEl && snap.server_meta?.version) verEl.textContent = "v" + snap.server_meta.version;
+    const uiMtime = Number(snap.server_meta?.ui_mtime);
+    if (initialUiMtime === null && Number.isFinite(uiMtime) && uiMtime > 0) {
+      initialUiMtime = uiMtime;
+    }
     const isStale = Boolean(snap.server_meta?.stale_process);
-    document.getElementById("staleProcessBanner").hidden = !isStale;
+    const isUiUpdated = !isStale && initialUiMtime !== null && Number.isFinite(uiMtime) && uiMtime > initialUiMtime + 0.5;
+    const staleBanner = document.getElementById("staleProcessBanner");
+    staleBanner.hidden = !(isStale || isUiUpdated);
+    staleBanner.classList.toggle("notice-amber", isStale);
+    staleBanner.classList.toggle("notice-blue", isUiUpdated);
     if (isStale) {
       document.getElementById("staleProcessText").textContent =
         `⚠️ 后端代码已更新（当前 MCP 进程启动于 ${snap.server_meta.boot_time_str || "较早"}），请重载插件以使新服务端生效。`;
+    } else if (isUiUpdated) {
+      document.getElementById("staleProcessText").textContent =
+        "ℹ️ 前端面板静态产物已更新，刷新或重新打开控制台即可加载最新界面，无需重载后端插件。";
     }
     const systemDot = document.getElementById("systemDot");
     systemDot.classList.toggle("online", connected && !live.busy);

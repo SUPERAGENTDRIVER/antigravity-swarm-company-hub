@@ -2,6 +2,36 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.5.0] - 2026-12-12
+
+### 新增
+- **配套三模型圆桌 Skill（`skills/generate-plan/`）**：随插件内置 `SKILL.md` 与 `templates.md`，支持以 Gemini 主控、GPT（`mode="research"` 只读源码证据包直喂 + `resume_session_id` 热续接 + `wait_tasks.py --any` 异步唤醒）内圈打磨、Claude（`mode="consult"` + `# 稀缺顾问关口简报`）外圈阶段裁决与终审拍板，每轮原文卡片直出且支持老板随时追改回流。
+- **官方 `agy` CLI 通道与三体协同星盘（`server/pool/agy_cli.py`、`server/advisor_gate.py`、`ui/src/js/orbit_view.js`）**：
+  - 合规接入本地 `agy.exe`（剥离 `SSH_*` 防误判、250ms 本地代理探活），支持策略直选 `Agy` 真实模型与读取 `agy usage --json` 5h/周余量。
+  - 新增 2D-Canvas 3D 协同星盘（`THIRD_PARTY_NOTICES.md` 保留 `AFangTeam/TriBody-Agents` MIT 署名）、三体 SVG 圆形额度环、待拍板队列、仿菜单栏浮层（`M`）与 `⌘K` 指令面板。
+- **稀缺顾问三关口护栏与 `auto_judge`**：支持按规范化项目路径隔离 5h 滚动 3 次配额（`<30%` 全局熔断）、`auto_judge` 零成本本地研判常规改码自动跳过，以及 `templates/ADVISOR_GATE_BRIEF.md` 极简简报模板。
+- **工蜂实时进展按需抽屉（`ui/src/js/task_drawer.js` + `get_task_transcript`）**：运行条、监控列表与星盘详情「看进展」三处入口；关闭 0 请求，展开且 `running` 时每 1.5s 按字节偏移增量读取（UTF-8 边界保护 + 全槽位 `api_key` 跨页前瞻脱敏），支持多工蜂切换与对话流/原始日志双视图。
+- **GPT 模型池自动路由与真实 OAuth 模型探测**：新增 `codex app-server model/list` 探测与刷新、跨账号归并的 **「GPT 模型池 · 自动路由有额度账号」（`auto::<canon>`）**，以及全部 8 档思考强度（含 `max`、`ultra`、`persistent`）。
+- **局域网副屏 / iPad 只读监工与全屏视图**：`install.py --preview --lan --read-only-lan` 支持 `/orbit` 与 `/widget` 路由，非本机 loopback 仅放行只读看板与进展抽屉，写操作返回 `HTTP 403 READ_ONLY_LAN`。
+
+### 变更与优化
+- **蜂群提速与防卡慢升级**：
+  - `pick_best_slot` 改为同一互斥锁内五维字典序择优与原子预占 `reserve_active`，仅对行首锚定的独立网关故障设 60s 轻量降权。
+  - 分层总超时（`check=60s` / `low=420s` / `medium=660s` / `high=900s`），支持行首 `4/5` 不可逆断流安全早停、超时后保留 `session_id` 与领地审计，以及 `hang_guard_triggered` 标记。
+  - `mode="research"` 改为按需联网、默认屏蔽无关外部 MCP 并支持只读 `resume_session_id`；`prompt_compiler.py` 强制隔离测试使用 `tempfile.TemporaryDirectory()`、禁止超纲整仓打包自测并设定单测最多 2 轮修补 `[BLOCKED_BY_TEST]` 止损熔断。
+  - `task_runner.py` 新增非阻塞 `split_warnings` 拆单/定档软提醒；`rules/AGENTS.md` 与 `skills/gpt-prompt-architect/SKILL.md` 固化经济规模三档路由与共享契约前置拆单三步法。
+  - `server/config.py` 与 `ui/src/js/live_bar.js` 将后端 `stale_process` 与前端 `ui_mtime` 解耦提醒；移除顶栏重复引擎按钮，统一保留策略页 `#codexEnabledChk` 单一开关；移除 `agents/iqc-auditor.md` 固定模型锁并补全 `iqc-auditor` 4 档位与 `tools:` 白名单。
+
+## [1.4.0] - 2026-12-10
+
+### 新增
+- **六层模块化架构与全量真实进程 E2E 验收套件（`scripts/e2e_verify.py`）**：覆盖 MCP Stdio 握手、参数严格校验、账本增量传输、多协议 API 配额探测、异步 `wait_tasks.py --any` 等待、领地锁与前端产物一致性校验。
+- **核心底层模块化**：新增 `server/config.py`（版本与元数据单一事实源）、`server/pool/billing.py`（支持 `/v1/usage`、Subscription、Credit Grants 等多协议兼容站探测）、`.gitattributes`（全仓统一 LF 行尾）与 `docs/PREVENTION.md` 防错清单。
+
+### 变更
+- **模型工具精简与严格校验**：模型侧 MCP 工具由 9 个精简死守为 5 个，全入口严格校验未知键名/枚举/类型并返回 `INVALID_ARGUMENT`（`isError: true`）。
+- **异步选目录与账本增量传输**：文件夹选择器改为非阻塞异步拉起；控制台快照根据状态变更返回精简增量。
+
 ## [1.3.0] - 2026-12-09
 
 首个公开发布版本。

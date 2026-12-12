@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="theme-color" content="#09090B" />
 <title>GPT 蜂群与多账号控制台</title>
 <style>
   :root {
@@ -23,7 +24,60 @@
     --red: #EF4444;
     --red-text: #F87171;
     --blue-text: #93C5FD;
+    --hub: #3B82F6;
+    --executor: #10B981;
+    --advisor: #D97757;
+    --control-hover: #1D1D21;
+    --primary-ink: #09090B;
+    --green-bg: #102018;
+    --green-border: #1D3929;
+    --green-text: #86EFAC;
+    --amber-bg: #241B10;
+    --amber-border: #4D3515;
+    --amber-text: #FCD34D;
+    --red-bg: #251419;
+    --red-border: #5B292F;
+    --blue-bg: #131D2E;
+    --blue-border: #264373;
+    --orbit-surface: #0B1019;
+    --orbit-grid: #94A3B816;
+    --overlay-shadow: 0 12px 40px #0006;
     --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Consolas, monospace;
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg-root: #F6F8FA;
+    --bg-panel: #FFFFFF;
+    --bg-card: #FAFAFB;
+    --bg-sub: #F4F5F7;
+    --border: #D4D4D8;
+    --border-hover: #93939D;
+    --text-main: #111827;
+    --text-sec: #52525B;
+    --text-dim: #60616B;
+    --blue: #1D4ED8;
+    --blue-hover: #1E40AF;
+    --green: #15803D;
+    --amber: #92400E;
+    --red: #B91C1C;
+    --control-hover: #EDEFF3;
+    --primary-ink: #FFFFFF;
+    --green-bg: #EBF8EF;
+    --green-border: #B1D7BD;
+    --green-text: #166534;
+    --amber-bg: #FFF6DE;
+    --amber-border: #E4CE93;
+    --amber-text: #794309;
+    --red-bg: #FFF0EF;
+    --red-border: #E8BDBA;
+    --red-text: #9F2520;
+    --blue-bg: #EDF4FF;
+    --blue-border: #BDD1F3;
+    --blue-text: #214D99;
+    --orbit-surface: #F1F5F9;
+    --orbit-grid: #47556926;
+    --overlay-shadow: 0 12px 40px #17243822;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -66,10 +120,10 @@
     color: var(--text-sec);
     background: var(--bg-card);
   }
-  .pill-green { background: #102018; border-color: #1D3929; color: #86EFAC; }
-  .pill-amber { background: #241B10; border-color: #3A2914; color: var(--amber); }
-  .pill-red { background: #251419; border-color: #43232A; color: var(--red-text); }
-  .pill-blue { background: #131D2E; border-color: #223450; color: var(--blue-text); }
+  .pill-green { background: var(--green-bg); border-color: var(--green-border); color: var(--green-text); }
+  .pill-amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber-text); }
+  .pill-red { background: var(--red-bg); border-color: var(--red-border); color: var(--red-text); }
+  .pill-blue { background: var(--blue-bg); border-color: var(--blue-border); color: var(--blue-text); }
 
   .status-dot {
     flex: 0 0 auto;
@@ -98,16 +152,16 @@
     cursor: pointer;
     transition: background .15s, border-color .15s, color .15s;
   }
-  button:hover { background: #1D1D21; border-color: var(--border-hover); }
+  button:hover { background: var(--control-hover); border-color: var(--border-hover); }
   button:disabled { opacity: .5; cursor: not-allowed; }
-  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  :is(button, input, select, textarea, canvas, a):focus-visible {
     outline: 2px solid var(--blue);
     outline-offset: 2px;
   }
-  .btn-primary { background: var(--blue); border-color: var(--blue); color: #09090B; font-weight: 650; }
+  .btn-primary { background: var(--blue); border-color: var(--blue); color: var(--primary-ink); font-weight: 650; }
   .btn-primary:hover { background: var(--blue-hover); border-color: var(--blue-hover); color: #fff; }
   .btn-danger { color: var(--red-text); }
-  .btn-danger:hover { background: #251419; border-color: #5B292F; }
+  .btn-danger:hover { background: var(--red-bg); border-color: var(--red-border); }
   .btn-sm { min-height: 26px; padding: 3px 8px; font-size: 11px; }
   .live-heading .status-dot {
     width: 8px;
@@ -156,7 +210,7 @@
     transition: transform .15s;
   }
   .chk-item input:checked { background: var(--blue-hover); border-color: var(--blue-hover); }
-  .chk-item input:checked::before { transform: translateX(13px); background: var(--text-main); }
+  .chk-item input:checked::before { transform: translateX(13px); background: #FFF; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
   th { background: var(--bg-sub); color: var(--text-sec); font-size: 11px; }
@@ -214,8 +268,8 @@
     border-radius: 7px;
     font-size: 11.5px;
   }
-  .notice-amber { background: #241B10; border-color: #4D3515; color: #FCD34D; }
-  .notice-blue { background: #131D2E; border-color: #264373; color: var(--blue-text); }
+  .notice-amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber-text); }
+  .notice-blue { background: var(--blue-bg); border-color: var(--blue-border); color: var(--blue-text); }
   .notice-actions { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
   .workspace-bar {
@@ -353,7 +407,7 @@
     border-radius: 9px;
     background: var(--bg-panel);
   }
-  .slot-card.low-balance { border-color: #7F1D1D; box-shadow: inset 0 0 0 1px #7F1D1D44; }
+  .slot-card.low-balance { border-color: var(--red-border); }
   .card-head { justify-content: space-between; margin-bottom: 10px; }
   .card-title { font-size: 13px; font-weight: 650; gap: 6px; }
   .card-title .icon, .route-head .icon { color: var(--text-sec); }
@@ -428,7 +482,7 @@
     border-radius: 7px;
     background: var(--bg-sub);
   }
-  .oauth-link-box { border-color: #223450; }
+  .oauth-link-box { border-color: var(--blue-border); }
   .oauth-link-row { margin-top: 6px; }
   .oauth-link-row .oauth-link-input, #apiKeyInput { min-width: 0; flex: 1; }
   .oauth-link-row .oauth-link-input { font-family: var(--mono); color: var(--blue-text); }
@@ -535,6 +589,337 @@
     *, *::before { animation: none !important; transition: none !important; }
   }
 
+  .card-actions, .decision-opts, .tri-routing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .tri-strip {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-panel);
+    min-width: 0;
+  }
+  .tri-routing { flex: 1 1 12rem; font-weight: 600; }
+  .tri-routing .pill, .tri-pill { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .tri-strip > .card-head { margin: 0; }
+  .tri-rings-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .tri-strip .tri-rings-grid:not(:empty) { margin-top: 8px; }
+  .tri-ring-card {
+    --ring-color: var(--hub);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-card);
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .tri-ring-card:nth-child(2), .tri-reading:nth-child(2) { --ring-color: var(--executor); }
+  .tri-ring-card:nth-child(3), .tri-reading:nth-child(3) { --ring-color: var(--advisor); }
+  .tri-ring-card svg:not(.icon) { width: 52px; height: 52px; flex: none; color: var(--ring-color); }
+  .tri-ring-card circle:where(:not([fill])) { fill: none; }
+  .tri-ring-card circle:where(:not([stroke])) { stroke: var(--border); stroke-width: 4; }
+  .tri-ring-card circle:where(:not([stroke]):last-of-type) { stroke: var(--ring-color); stroke-linecap: round; }
+  .tri-ring-card svg text { fill: var(--text-main); font-family: var(--mono); }
+
+  .tri-pill-wrap { position: relative; }
+  .tri-pill {
+    gap: 9px;
+    min-height: 26px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    font-size: 11px;
+  }
+  .tri-reading { display: inline-flex; align-items: center; gap: 4px; }
+  .tri-reading::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ring-color, var(--hub));
+  }
+  .tri-pill[aria-expanded="true"] { border-color: var(--blue); }
+  .tri-popover, .orbit-detail, dialog {
+    padding: 12px;
+    border: 1px solid var(--border-hover);
+    border-radius: 9px;
+    background: var(--bg-panel);
+    color: var(--text-main);
+    box-shadow: var(--overlay-shadow);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .tri-popover {
+    position: absolute;
+    z-index: 8;
+    inset: calc(100% + 6px) auto auto 0;
+    width: min(390px, calc(100vw - 24px));
+    max-height: 70dvh;
+    display: grid;
+    gap: 8px;
+  }
+  .tri-popover .tri-ring-card { flex-direction: column; gap: 4px; text-align: center; }
+  .tri-popover .field-label { margin-bottom: 0; }
+  .mini-feed { display: grid; gap: 5px; max-height: 13rem; overflow: auto; overflow-wrap: anywhere; }
+  #advisorGateCard :is(select, textarea, input[type="text"]), dialog :is(input, textarea) { width: 100%; }
+  .advisor-override { margin: 10px 0; color: var(--text-sec); }
+  #advisorGateCard > h3 { margin-top: 12px; }
+
+  .orbit-stage {
+    position: relative;
+    height: clamp(240px, 34vh, 360px);
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: radial-gradient(circle, var(--orbit-grid) 1px, transparent 1px) center / 20px 20px var(--orbit-surface);
+  }
+  #orbitCanvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  #orbitCanvas:active { cursor: grabbing; }
+  #orbitCanvas:focus-visible { outline-offset: -3px; }
+  .orbit-detail {
+    position: absolute;
+    inset: 8px 8px auto auto;
+    width: min(260px, calc(100% - 16px));
+    max-height: calc(100% - 16px);
+    overflow-wrap: anywhere;
+  }
+  .orbit-task-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .orbit-task { display: block; text-align: start; overflow-wrap: anywhere; }
+  .orbit-task small { display: block; color: var(--text-sec); }
+  #orbitMetaHint { margin-top: 6px; }
+  .stage-charge {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+    margin-top: 6px;
+  }
+  .stage-charge > * { min-height: 4px; border-radius: 2px; background: var(--border); }
+  .stage-charge > .done { background: var(--executor); }
+  .stage-charge > :is(.active, [aria-current="step"]) { background: var(--hub); }
+  #decisionsList, .decision-form, .cmd-list { display: grid; gap: 6px; }
+  .decision-card {
+    padding: 9px 10px;
+    border: 1px solid var(--border);
+    border-inline-start: 2px solid var(--advisor);
+    border-radius: 6px;
+    background: var(--bg-sub);
+    overflow-wrap: anywhere;
+  }
+  .decision-opts { margin-top: 6px; }
+  dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(440px, calc(100% - 24px));
+    max-height: calc(100dvh - 24px);
+  }
+  dialog::backdrop { background: rgb(9 12 18 / .55); }
+  dialog a { color: var(--blue-text); text-underline-offset: 3px; }
+  #lanInfoBody > * + * { margin-top: 8px; }
+  .decision-form { gap: 10px; }
+  .decision-form > button { justify-self: end; }
+  .cmd-dialog { width: min(500px, calc(100% - 24px)); }
+  .cmd-list { max-height: 50dvh; overflow-y: auto; }
+  .cmd-list:not(:empty) { margin-top: 8px; }
+  .cmd-list button { justify-content: flex-start; text-align: start; }
+  .cmd-list :is(.active, [aria-selected="true"]) { color: var(--blue-text); background: var(--blue-bg); }
+
+  /* The modal top layer also covers a fullscreen orbit card. */
+  #taskTranscriptDrawer {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+  #taskTranscriptDrawer::backdrop { background: transparent; }
+  #taskTranscriptBackdrop { position: absolute; inset: 0; background: rgb(9 12 18 / .55); }
+  .transcript-panel {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(640px, 100%);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    border-inline-start: 1px solid var(--border-hover);
+    box-shadow: var(--overlay-shadow);
+    overflow-wrap: anywhere;
+    animation: transcript-in .18s ease-out;
+  }
+  @keyframes transcript-in { from { transform: translateX(100%); } }
+  .transcript-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--border);
+    max-height: 55%;
+    overflow-y: auto;
+  }
+  .transcript-row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  #transcriptCancelBtn { margin-inline-start: auto; }
+  #transcriptDrawerTitle { font-size: 16px; line-height: 1.4; }
+  #transcriptMetaLine, #transcriptFooterHint { color: var(--text-sec); font-size: 11.5px; }
+  #transcriptTaskSwitcher {
+    display: flex;
+    gap: 6px;
+    padding: 4px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  #transcriptTaskSwitcher button {
+    display: block;
+    flex: none;
+    max-width: 15em;
+    border-radius: 99px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .transcript-modes {
+    display: flex;
+    margin-inline-end: auto;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-sub);
+  }
+  .transcript-modes button { background: transparent; border-color: transparent; color: var(--text-sec); }
+  .transcript-panel button[aria-pressed="true"] {
+    color: var(--blue-text);
+    border-color: var(--blue-border);
+    background: var(--blue-bg);
+  }
+  #transcriptScrollWrap {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 16px;
+    background: var(--bg-sub);
+  }
+  #transcriptChatList { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  #transcriptChatList > * {
+    --chat-border: var(--border);
+    padding: 10px 12px;
+    border: 1px solid var(--chat-border);
+    border-radius: 10px;
+    white-space: pre-wrap;
+    line-height: 1.65;
+  }
+  #transcriptChatList strong { display: block; font-size: 11.5px; margin-bottom: 3px; color: var(--blue-text); }
+  #transcriptChatList .chat-bubble {
+    --chat-border: var(--blue-border);
+    background: var(--blue-bg);
+    border-start-start-radius: 2px;
+    width: fit-content;
+    max-width: 95%;
+  }
+  #transcriptChatList .chat-final { --chat-border: var(--green-border); background: var(--green-bg); }
+  #transcriptChatList .chat-final strong { color: var(--green-text); }
+  #transcriptChatList .chat-error { --chat-border: var(--red-border); background: var(--red-bg); }
+  #transcriptChatList .chat-error strong, .chat-error { color: var(--red-text); }
+  .chat-fold { background: var(--bg-card); }
+  .chat-fold summary { font-size: 12px; font-weight: 600; cursor: pointer; }
+  .chat-fold small { margin-inline-start: 8px; color: var(--text-sec); font: 11px var(--mono); }
+  .chat-fold > div { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+  .chat-fold > div, #transcriptRawPre { white-space: pre-wrap; font: 12px/1.6 var(--mono); }
+  #transcriptFooterHint {
+    padding: 8px 16px;
+    border-top: 1px solid var(--border);
+    max-height: 20%;
+    overflow: auto;
+  }
+  @media (max-width: 480px) {
+    .transcript-head, #transcriptScrollWrap { padding: 10px; }
+    .transcript-row { gap: 5px; }
+    #transcriptDrawerTitle { font-size: 14px; }
+  }
+  body.lan-readonly [data-write-action] { opacity: .6; cursor: not-allowed; }
+
+  body:is(.view-orbit, .view-widget) :is(.tabs-bar, #tab-pool, #tab-strategy, #workspaceBar, .notice-banner, .system-footer),
+  body.view-orbit :is(.top-header, #liveStatusBar),
+  body.view-orbit #tab-monitor > :not(#orbitCard),
+  body.view-widget #tab-monitor > :not(#decisionsCard),
+  body.view-widget :is(#liveIdle, .worker-actions > :not([data-task-transcript]), .log-tail, #newDecisionBtn, #refreshAgyBtn),
+  body.view-widget .header-actions > :not(.tri-pill-wrap, #themeToggleBtn),
+  body.view-widget #liveStatusBar:has(#liveActive[hidden]) { display: none; }
+
+  body.view-orbit {
+    max-width: none;
+    height: 100dvh;
+    min-height: 0;
+    padding: 10px;
+    display: grid;
+    grid-template: "stage quotas" minmax(0, 1fr) / minmax(0, 1fr) clamp(190px, 23vw, 320px);
+    gap: 8px;
+  }
+  body.view-orbit #tab-monitor { grid-area: stage; display: grid; margin: 0; min-height: 0; }
+  body.view-orbit #orbitCard, #orbitCard:fullscreen {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    margin: 0;
+    min-height: 0;
+  }
+  body.view-orbit .orbit-stage, #orbitCard:fullscreen .orbit-stage { height: 100%; }
+  body.view-orbit .tri-strip { grid-area: quotas; margin: 0; overflow-y: auto; }
+  body.view-orbit .tri-rings-grid { grid-template-columns: minmax(0, 1fr); }
+
+  body.view-widget { max-width: 680px; min-height: 0; padding: 8px; gap: 6px; }
+  body.view-widget .top-header { position: relative; padding-bottom: 6px; gap: 6px; }
+  body.view-widget .tri-pill-wrap { position: static; }
+  body.view-widget .tri-popover { inset-inline: auto 0; width: min(390px, 100%); }
+  body.view-widget .brand-mark { width: 24px; height: 24px; }
+  body.view-widget .app-title { font-size: 12px; }
+  body.view-widget :is(.tri-strip, #liveStatusBar, #tab-monitor, #decisionsCard) { margin: 0; }
+  body.view-widget .tri-strip { order: 1; }
+  body.view-widget #tab-monitor { order: 2; display: block; }
+  body.view-widget #liveStatusBar { order: 3; }
+  body.view-widget .tri-ring-card { flex-direction: column; gap: 4px; text-align: center; }
+
+  @media (max-width: 760px) {
+    .top-header { position: relative; }
+    .tri-pill-wrap { position: static; }
+    .tri-popover { width: min(390px, 100%); }
+  }
+  @media (max-width: 600px) {
+    body.view-orbit {
+      grid-template: "stage" minmax(240px, 1fr) "quotas" auto / minmax(0, 1fr);
+      height: auto;
+      min-height: 100dvh;
+    }
+    body.view-orbit .tri-rings-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .tri-ring-card { flex-direction: column; gap: 4px; text-align: center; }
+  }
+  @media (max-width: 360px) {
+    .tri-strip .tri-rings-grid, body.view-orbit .tri-rings-grid { grid-template-columns: minmax(0, 1fr); }
+    .tri-strip .tri-ring-card { flex-direction: row; text-align: start; }
+    .tri-ring-card svg:not(.icon) { width: 38px; height: 38px; }
+  }
+
 </style>
 </head>
 <body>
@@ -560,9 +945,31 @@
       <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-logo"/></svg></span>
       <h1 class="app-title">GPT 蜂群与多账号控制台</h1>
       <span id="connBadge" class="pill"><span id="connDot" class="status-dot"></span><span id="connText">连接中</span></span>
+      <span id="readOnlyLanBadge" class="pill pill-amber" hidden>局域网只读监工</span>
     </div>
     <div class="header-actions">
-      <button id="quickToggleEngineBtn" title="切换外部 Codex / API 蜂群">Codex 引擎</button>
+      <div class="tri-pill-wrap">
+        <button id="triPillBtn" type="button" class="tri-pill" aria-expanded="false" aria-controls="triPopover" title="三体速览浮层 (M)">
+          <span class="tri-reading" aria-label="中枢额度未知">--%</span>
+          <span class="tri-reading" aria-label="执行额度未知">--%</span>
+          <span class="tri-reading" aria-label="顾问额度未知">--%</span>
+        </button>
+        <section id="triPopover" class="tri-popover" hidden aria-label="三体速览">
+          <h2 class="card-title">三体速览</h2>
+          <div id="triPopoverRings" class="tri-rings-grid"></div>
+          <h3 class="field-label">待你拍板</h3>
+          <div id="triPopoverDecisions" class="mini-feed"></div>
+          <h3 class="field-label">活跃工蜂</h3>
+          <div id="triPopoverTasks" class="mini-feed"></div>
+          <div class="card-actions">
+            <button id="triPopoverOrbitBtn" type="button" class="btn-sm">独立星盘</button>
+            <button id="triPopoverRefreshBtn" type="button" class="btn-sm">刷新</button>
+          </div>
+        </section>
+      </div>
+      <button id="cmdPaletteBtn" type="button" class="btn-sm" title="快捷指令面板 (Ctrl+K / ⌘K)">⌘K</button>
+      <button id="themeToggleBtn" type="button" class="btn-sm" title="切换深浅主题">主题</button>
+      <button id="lanHintBtn" type="button" class="btn-sm" hidden title="副屏 / iPad 局域网监工">副屏 / LAN</button>
       <button id="refreshAllBtn"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
       <button id="letGeminiDispatchBtn" class="btn-primary">让 Gemini 调度</button>
     </div>
@@ -606,6 +1013,14 @@
       <h2 class="live-heading"><span class="status-dot busy" aria-hidden="true"></span><span id="liveHeadingText" aria-live="polite"></span></h2>
       <div id="liveWorkers" class="worker-list"></div>
     </div>
+  </section>
+
+  <section id="tribodyQuotaStrip" class="tri-strip" aria-label="三体实时额度与路由">
+    <div class="card-head">
+      <div id="triRoutingBanner" class="tri-routing" role="status"><span id="triRoutingText">正在同步三体额度...</span><span id="triRoutingBadge" class="pill">SYNC</span></div>
+      <button id="refreshAgyBtn" type="button" class="btn-sm" data-write-action>刷新 Agy 额度</button>
+    </div>
+    <div id="triRingsGrid" class="tri-rings-grid"></div>
   </section>
 
   <!-- 3 Clean Non-Overlapping Tabs -->
@@ -741,6 +1156,7 @@
       <div class="card-head" style="margin-bottom:8px;">
         <div class="card-title"><svg class="icon" aria-hidden="true"><use href="#icon-route"/></svg>Model Routing · 模型路由</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="refreshStrategyModelsBtn" type="button" class="btn-sm" data-write-action title="刷新本机默认、API 槽位与 Agy CLI 全部可用模型">刷新全部模型</button>
           <button type="button" class="btn-sm" data-preset="balanced">省额平衡（推荐）</button>
           <button type="button" class="btn-sm" data-preset="economy">极限省钱</button>
           <button type="button" class="btn-sm" data-preset="max">强力全开</button>
@@ -761,6 +1177,9 @@
             <option value="medium">思考: medium</option>
             <option value="high">思考: high</option>
             <option value="xhigh">思考: xhigh</option>
+            <option value="max">思考: max (6.x 深度)</option>
+            <option value="ultra">思考: ultra (6.x 极限)</option>
+            <option value="persistent">思考: persistent (6.3-astra 持续深思)</option>
           </select>
         </div>
         <div id="workCustomWrap" style="display:none;margin-top:6px;">
@@ -782,6 +1201,9 @@
             <option value="medium">思考: medium</option>
             <option value="high">思考: high</option>
             <option value="xhigh">思考: xhigh</option>
+            <option value="max">思考: max (6.x 深度)</option>
+            <option value="ultra">思考: ultra (6.x 极限)</option>
+            <option value="persistent">思考: persistent (6.3-astra 持续深思)</option>
           </select>
         </div>
         <div id="reviewCustomWrap" style="display:none;margin-top:6px;">
@@ -839,6 +1261,41 @@
       <div id="strategyActiveNote" class="ok-note">✓ 正在同步当前生效策略...</div>
     </div>
 
+    <section id="advisorGateCard" class="card">
+      <div class="card-head">
+        <h2 class="card-title">稀缺顾问（Claude）三关口保护与简报请示</h2>
+        <span id="advisorGateStatus" class="pill">关口余 --/3 (5h)</span>
+      </div>
+      <label class="chk-item"><input type="checkbox" role="switch" id="autoAdvisorChk" checked data-write-action /><span>开启自动顾问把关（总指挥遇到 3 类关键关口时自动请顾问）</span></label>
+      <div id="advisorAutoStatus" class="card-meta" style="margin:6px 0 8px;">正在同步自动顾问状态...</div>
+      <div class="form-grid-2">
+        <label><span class="field-label">顾问模型 · Agy Claude</span><select id="advisorModelSelect" style="width:100%;" data-write-action></select></label>
+        <label><span class="field-label">关口类型</span>
+          <select id="advisorGateType">
+            <option value="auto_judge" selected>智能自判（自行判断是否需要把关）</option>
+            <option value="visual_or_tone">视觉/调性定调</option>
+            <option value="major_plan_fork">重大架构分叉</option>
+            <option value="rework_arbitration">2 轮返工后仲裁</option>
+          </select>
+        </label>
+        <label><span class="field-label">老板目标（1–2 句）</span><textarea id="advisorGoalInput" rows="3"></textarea></label>
+        <label><span class="field-label">已核验核心事实（≤10 行）</span><textarea id="advisorFactsInput" rows="3"></textarea></label>
+        <label><span class="field-label">方案 A</span><input id="advisorOptAInput" type="text" /></label>
+        <label><span class="field-label">方案 B</span><input id="advisorOptBInput" type="text" /></label>
+      </div>
+      <label style="display:block;margin-top:8px;"><span class="field-label">重要项目直请顾问名单（逗号分隔目录名或路径，命中自动跳过熔断）</span><input id="mustConsultProjectsInput" type="text" placeholder="例如: my-core-app, swarm-company-hub" data-write-action /></label>
+      <label class="chk-item advisor-override">
+        <input type="checkbox" role="switch" id="advisorOverrideChk" />
+        <span>强制直请顾问，忽略熔断并在账本记录 <code>override=true</code></span>
+      </label>
+      <div class="card-actions">
+        <button id="advisorConsultBtn" type="button" class="btn-primary" data-write-action>请示所选 Agy 顾问</button>
+        <button id="advisorCopyBriefBtn" type="button" data-write-action>预留关口并复制简报</button>
+      </div>
+      <h3 class="field-label">最近关口账本</h3>
+      <div id="advisorGatesList" class="mini-feed"></div>
+    </section>
+
     <!-- Direct Dispatch Card -->
     <div class="card">
       <div class="card-head">
@@ -882,6 +1339,28 @@
 
   <!-- TAB 3: Project STATE.md Ledger & Real-time Monitor -->
   <div id="tab-monitor" class="tab-pane">
+    <section id="orbitCard" class="card">
+      <div class="card-head">
+        <h2 class="card-title">3D 协同星盘</h2>
+        <div class="card-actions">
+          <button id="orbitResetBtn" type="button" class="btn-sm">复位</button>
+          <button id="orbitPauseBtn" type="button" class="btn-sm">暂停 / 继续</button>
+          <button id="orbitFullscreenBtn" type="button" class="btn-sm">独立星盘</button>
+        </div>
+      </div>
+      <div class="orbit-stage">
+        <canvas id="orbitCanvas" tabindex="0" aria-label="3D 协同星盘" aria-describedby="orbitMetaHint"></canvas>
+        <aside id="orbitDetailCard" class="orbit-detail" hidden></aside>
+      </div>
+      <div id="orbitMetaHint" class="card-meta">拖拽旋转 · 滚轮缩放 · 点击星球或卫星查看实时任务</div>
+    </section>
+    <section id="decisionsCard" class="card">
+      <div class="card-head">
+        <h2 class="card-title">待你拍板（Pending Decisions）<span id="decisionsPendingCount" class="pill">0 项待定</span></h2>
+        <button id="newDecisionBtn" type="button" class="btn-sm" data-write-action>+ 新建待拍板</button>
+      </div>
+      <div id="decisionsList"></div>
+    </section>
     <!-- Single Source of Truth: Project STATE.md Ledger Card -->
     <div class="card">
       <div class="card-head" style="margin-bottom:6px;">
@@ -939,10 +1418,72 @@
     </div>
   </div>
 
+  <dialog id="taskTranscriptDrawer" role="dialog" aria-label="工蜂实时进展聊天框" hidden>
+    <div id="taskTranscriptBackdrop" aria-hidden="true" hidden></div>
+    <div class="transcript-panel">
+      <header class="transcript-head">
+        <div class="transcript-row">
+          <strong>工蜂实时进展</strong>
+          <span id="transcriptStatusPill" class="pill"></span>
+          <span id="transcriptElapsedText" class="elapsed"></span>
+          <button id="transcriptCancelBtn" type="button" class="btn-danger btn-sm" data-write-action disabled>终止</button>
+          <button id="transcriptCloseBtn" type="button" class="btn-sm" autofocus>关闭</button>
+        </div>
+        <h2 id="transcriptDrawerTitle"></h2>
+        <div id="transcriptMetaLine"></div>
+        <nav id="transcriptTaskSwitcher" aria-label="切换查看任务" hidden></nav>
+        <div class="transcript-row">
+          <div class="transcript-modes" role="group" aria-label="进展视图">
+            <button id="transcriptModeChatBtn" type="button" class="btn-sm" aria-pressed="true">对话流</button>
+            <button id="transcriptModeRawBtn" type="button" class="btn-sm" aria-pressed="false">原始日志</button>
+          </div>
+          <label class="chk-item"><input id="transcriptAutoScrollChk" type="checkbox" checked />自动滚动到底部</label>
+        </div>
+      </header>
+      <div id="transcriptScrollWrap" tabindex="0" aria-label="任务进展内容">
+        <div id="transcriptChatList"></div>
+        <pre id="transcriptRawPre" hidden></pre>
+      </div>
+      <div id="transcriptFooterHint" role="status"></div>
+    </div>
+  </dialog>
+
+  <dialog id="cmdPaletteDialog" class="cmd-dialog" aria-label="快捷指令面板">
+    <form method="dialog" class="card-head">
+      <h2 class="card-title">快捷指令</h2>
+      <button class="btn-sm">关闭</button>
+    </form>
+    <input id="cmdSearchInput" type="text" aria-label="搜索快捷指令" placeholder="输入快捷指令（回车执行，Esc 关闭）..." autofocus />
+    <div id="cmdList" class="cmd-list"></div>
+  </dialog>
+  <dialog id="lanDialog" aria-label="副屏与局域网地址">
+    <form method="dialog" class="card-head">
+      <h2 class="card-title">副屏 / LAN</h2>
+      <button class="btn-sm">关闭</button>
+    </form>
+    <div id="lanInfoBody">
+      <p>正在读取本机与局域网地址…</p>
+      <p class="card-meta">局域网只读监工模式可查看额度、星盘与任务进度。</p>
+      <nav class="card-actions" aria-label="副屏视图"><a href="/orbit">独立星盘</a><a href="/widget">监工小窗</a></nav>
+    </div>
+  </dialog>
+  <dialog id="decisionDialog" aria-label="新建待拍板事项">
+    <form method="dialog" class="card-head">
+      <h2 class="card-title">新建待拍板事项</h2>
+      <button class="btn-sm">关闭</button>
+    </form>
+    <form class="decision-form">
+      <label><span class="field-label">需要拍板的问题</span><input id="decQuestionInput" type="text" required /></label>
+      <label><span class="field-label">备选项（逗号或换行分隔）</span><textarea id="decOptionsInput" rows="3" required></textarea></label>
+      <label><span class="field-label">推荐项</span><input id="decRecInput" type="text" /></label>
+      <button id="decSubmitBtn" type="button" class="btn-primary" data-write-action>提交待拍板事项</button>
+    </form>
+  </dialog>
+
   <footer class="system-footer">
     <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
     <span class="footer-divider" aria-hidden="true">|</span>
-    <span id="footerVersionText">v1.4.0</span>
+    <span id="footerVersionText">v1.5.0</span>
     <span class="footer-divider" aria-hidden="true">|</span>
     <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
   </footer>
@@ -952,6 +1493,8 @@
 (function () {
   // ---------------- Transport Layer: SEP-1865 MCP App -> Local HTTP ----------------
   let transportMode = "detecting";
+  const view = /\/(orbit|widget)\/?$/.exec(location.pathname)?.[1] || new URLSearchParams(location.search).get("view");
+  if (view === "orbit" || view === "widget") document.body.classList.add("view-" + view);
   let rpcSeq = 1;
   const pendingRpc = new Map();
   let latestSnapshot = null;
@@ -1003,6 +1546,10 @@
         review_model: "",
         review_slot_id: "",
         review_reasoning_effort: "auto",
+        advisor_slot_id: "",
+        advisor_model: "",
+        auto_advisor_enabled: true,
+        must_consult_projects: [],
         use_cli_default_model: true,
         reasoning_effort: "auto",
         max_parallel_workers: 0,
@@ -1023,12 +1570,18 @@
         lifetime_tokens: 0
       },
       slots: [],
+      agy_status: { installed: false, logged_in: false, models: [], gemini: {}, claude: {}, error: "" },
+      tribody: {
+        quotas: {}, routing: {},
+        gates: { limit: 3, used: 0, remaining: 3, window_hours: 5, recent: [] },
+        decisions: [], orbit: { nodes: [], links: [], events: [] }
+      },
       model_options: [],
       locks: [],
       tasks: [],
       ide_workspaces: [],
       newly_opened_workspaces: [],
-      server_meta: { version: "1.4.0", stale_process: false },
+      server_meta: { version: "1.5.0", stale_process: false },
       operation: reason ? { ok: false, error: reason } : undefined
     };
   }
@@ -1071,10 +1624,10 @@
       ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
       ta.style.left = "-9999px";
-      document.body.appendChild(ta);
+      (document.querySelector("dialog[open]") || document.body).appendChild(ta);
       ta.select();
       const ok = document.execCommand("copy");
-      document.body.removeChild(ta);
+      ta.remove();
       return Boolean(ok);
     } catch (_) {
       return false;
@@ -1091,6 +1644,8 @@
       pendingRpc.delete(data.id);
       if (data.error) reject(new Error(data.error.message || "RPC Error"));
       else resolve(data.result);
+    } else if (data.method === "ui/notifications/host-context-changed") {
+      if (ev.source === window.parent && window.parent !== window) syncHostTheme(data.params?.theme);
     } else if (data.method === "ui/notifications/tool-result" && data.params) {
       transportMode = "mcp_app";
       const sc = data.params.structuredContent;
@@ -1117,14 +1672,50 @@
     });
   }
 
+  function syncHostTheme(theme) {
+    if ((theme === "light" || theme === "dark") && !manualTheme) applyTheme(theme, false);
+  }
+
+  function applyReadOnlyLanGuards() {
+    if (window.__lanInfo?.client_read_only !== true) return;
+    document.body.classList.add("lan-readonly");
+    document.getElementById("readOnlyLanBadge").hidden = false;
+    document.querySelectorAll(`[data-write-action], #codexEnabledChk,
+      #autoAdvisorChk, #advisorModelSelect, #mustConsultProjectsInput,
+      #saveStrategyBtn, #resetAutoModelsBtn, [data-preset], #runDirectBtn, #clearAllLocksBtn,
+      #pickWorkspaceBtn, #bindWorkspaceBtn, #clearWorkspaceBtn, #tabPickWorkspaceBtn,
+      #inspectStateBtn, #scanAndInitStateBtn, #switchNewWorkspaceBtn, #dismissNewWorkspaceBtn,
+      #recentWorkspaceSelect, #resumeByStateBtn, #addSlotBtn, #addAndCopyLinkBtn, #addAndLoginSlotBtn,
+      #saveApiSlotBtn, #fetchApiModelsBtn, #letGeminiDispatchBtn, [data-slot-act],
+      [data-slot-model-select], [data-lock-release], [data-task-cancel]`).forEach(el => {
+      el.disabled = true;
+      el.title = "局域网只读模式禁止修改操作";
+    });
+  }
+
+  async function loadLanInfo() {
+    document.getElementById("lanHintBtn").hidden = false;
+    try {
+      const resp = await fetch("/api/lan-info");
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const info = await resp.json();
+      window.__lanInfo = info;
+      applyReadOnlyLanGuards();
+    } catch (_) {
+      window.__lanInfo = null;
+    }
+    if (document.getElementById("lanDialog").open) renderLanInfo();
+  }
+
   async function initTransport() {
     if (window.parent !== window) {
       try {
-        await sendPostMessageRpc("ui/initialize", {
+        const initRes = await sendPostMessageRpc("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "gpt-swarm-console", version: "1.4.0" },
+          appInfo: { name: "gpt-swarm-console", version: "1.5.0" },
           appCapabilities: { availableDisplayModes: ["inline"] }
         }, 5000);
+        syncHostTheme(initRes?.hostContext?.theme);
         window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
         transportMode = "mcp_app";
         try {
@@ -1154,6 +1745,7 @@
         if (resp.ok) {
           const json = await resp.json();
           transportMode = "http";
+          void loadLanInfo();
           renderDashboard(json.structuredContent);
           scheduleDashboardPoll();
           return;
@@ -1165,7 +1757,17 @@
     renderDashboard(makeEmptyState("当前未连接 MCP 或本地控制台服务，请通过 Antigravity 或 install.py --preview 打开。"));
   }
 
+  function readOnlyLanFailure(msg) {
+    showToast("⚠️ " + msg);
+    return { ...(latestSnapshot || makeEmptyState()), operation: { ok: false, error_code: "READ_ONLY_LAN", error: msg } };
+  }
+
   async function callServerTool(name, args, timeoutMs = 30000) {
+    const readOnlyAction = name === "app_get_dashboard" ||
+      (name === "app_manage_task_or_lock" && args?.action === "get_task_transcript");
+    if (window.__lanInfo?.client_read_only === true && !readOnlyAction) {
+      return readOnlyLanFailure("当前为局域网只读监工模式，远端设备禁止修改或派发");
+    }
     if (transportMode === "mcp_app") {
       const res = await sendPostMessageRpc("tools/call", { name, arguments: args || {} }, timeoutMs);
       if (res && res.structuredContent) return res.structuredContent;
@@ -1177,6 +1779,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, arguments: args || {} })
       });
+      if (resp.status === 403) {
+        const json = await resp.json().catch(() => ({}));
+        return readOnlyLanFailure(json?.error || "局域网只读模式禁止修改操作");
+      }
       const json = await resp.json();
       return json.structuredContent || json;
     }
@@ -1203,7 +1809,8 @@
   function scheduleDashboardPoll() {
     if (dashboardPollInFlight || !["mcp_app", "http"].includes(transportMode)) return;
     const pendingLogin = latestSnapshot?.slots?.some(slot => !slot.logged_in && slot.pending_auth_url);
-    const delay = asyncFolderPicking ? 600 : (getLiveWorkers(latestSnapshot).busy || pendingLogin ? 1500 : 5000);
+    const pendingAgy = Boolean(latestSnapshot?.agy_status?.installed && Number(latestSnapshot?.agy_status?.updated_at || 0) <= 0);
+    const delay = asyncFolderPicking ? 600 : (getLiveWorkers(latestSnapshot).busy || pendingLogin || pendingAgy ? 1500 : 5000);
     if (dashboardPollTimer !== null && dashboardPollDelay === delay) return;
     clearTimeout(dashboardPollTimer);
     dashboardPollDelay = delay;
@@ -1265,12 +1872,14 @@
             </div>
             <div class="worker-actions">
               <span class="elapsed"></span>
+              <button type="button" class="btn-sm" data-task-transcript>看进展</button>
               <button type="button" class="btn-sm" data-live-monitor>查看监控</button>
               <button type="button" class="btn-danger btn-sm" data-task-cancel>终止</button>
             </div>
           </div>
           <div class="log-tail truncate"></div>
         `;
+        row.querySelector("[data-task-transcript]").dataset.taskTranscript = worker.task_id;
         row.querySelector("[data-task-cancel]").dataset.taskCancel = worker.task_id;
       }
       existing.delete(worker.task_id);
@@ -1286,14 +1895,27 @@
     existing.forEach(row => row.remove());
   }
 
+  let initialUiMtime = null;
+
   function renderSystemStatus(snap, live, connected) {
     const verEl = document.getElementById("footerVersionText");
     if (verEl && snap.server_meta?.version) verEl.textContent = "v" + snap.server_meta.version;
+    const uiMtime = Number(snap.server_meta?.ui_mtime);
+    if (initialUiMtime === null && Number.isFinite(uiMtime) && uiMtime > 0) {
+      initialUiMtime = uiMtime;
+    }
     const isStale = Boolean(snap.server_meta?.stale_process);
-    document.getElementById("staleProcessBanner").hidden = !isStale;
+    const isUiUpdated = !isStale && initialUiMtime !== null && Number.isFinite(uiMtime) && uiMtime > initialUiMtime + 0.5;
+    const staleBanner = document.getElementById("staleProcessBanner");
+    staleBanner.hidden = !(isStale || isUiUpdated);
+    staleBanner.classList.toggle("notice-amber", isStale);
+    staleBanner.classList.toggle("notice-blue", isUiUpdated);
     if (isStale) {
       document.getElementById("staleProcessText").textContent =
         `⚠️ 后端代码已更新（当前 MCP 进程启动于 ${snap.server_meta.boot_time_str || "较早"}），请重载插件以使新服务端生效。`;
+    } else if (isUiUpdated) {
+      document.getElementById("staleProcessText").textContent =
+        "ℹ️ 前端面板静态产物已更新，刷新或重新打开控制台即可加载最新界面，无需重载后端插件。";
     }
     const systemDot = document.getElementById("systemDot");
     systemDot.classList.toggle("online", connected && !live.busy);
@@ -1337,7 +1959,71 @@
       : "未查询";
   }
 
-  function renderSlots(slots) {
+  function fmtResetCountdown(isoStr) {
+    if (!isoStr) return "—";
+    if (!/^\d{4}-\d{2}-\d{2}T/.test(isoStr)) return isoStr;
+    const reset = Date.parse(isoStr);
+    if (!Number.isFinite(reset)) return "—";
+    const minutes = Math.max(0, Math.ceil((reset - Date.now()) / 60000));
+    const hours = Math.floor(minutes / 60);
+    if (hours >= 24) return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+    return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+  }
+
+  function renderTribodyQuotaStrip(snap) {
+    const tb = snap.tribody || {};
+    const qs = tb.quotas || {};
+    const rt = tb.routing || {};
+    const gates = tb.gates || {};
+    document.getElementById("triRoutingText").textContent = rt.summary || "等待同步三体真实额度...";
+    const badge = document.getElementById("triRoutingBadge");
+    badge.textContent = (rt.tier || "sync").toUpperCase();
+    badge.classList.toggle("pill-green", rt.tier === "standard_3track");
+    badge.classList.toggle("pill-amber", ["executor_recovery", "hub_thin", "advisor_breaker"].includes(rt.tier));
+
+    const hub = qs.hub || {};
+    const executor = qs.executor || {};
+    const advisor = qs.advisor || {};
+    const pctText = pct => Number.isFinite(pct) ? `${Math.round(pct)}%` : "--%";
+    const agyHint = q => {
+      if (q.status === "unauthenticated") return "未登录 agy，请终端运行 agy 登录";
+      if (q.status === "unavailable") return "未检测到 agy CLI";
+      return "";
+    };
+    const windows = q => `5h ${pctText(q.five_hour_remaining_pct)} · 周 ${pctText(q.weekly_remaining_pct)}`;
+    const rings = [
+      { role: "Hub", name: "Gemini", quota: hub, hint: agyHint(hub),
+        detail: windows(hub), foot: `重置 ${fmtResetCountdown(hub.resets_at)}` },
+      { role: "Executor", name: "施工蜂群", quota: executor,
+        detail: `槽位 ${executor.connected_slots ?? "--"}/${executor.total_slots ?? "--"} · 活跃 ${executor.active_tasks ?? "--"}`,
+        foot: executor.remaining_pct == null ? "API 按量 / 待刷新"
+          : `周余量 ${pctText(executor.remaining_pct)} · 重置 ${fmtResetCountdown(executor.resets_at)}` },
+      { role: "Advisor", name: "Claude", quota: advisor, hint: agyHint(advisor),
+        detail: windows(advisor), foot: `关口余 ${gates.remaining ?? "--"}/${gates.limit ?? "--"} (${gates.window_hours || 5}h)` }
+    ];
+    const readings = document.querySelectorAll("#triPillBtn .tri-reading");
+    const cards = rings.map(({ role, name, quota, hint, detail, foot }, i) => {
+      const pct = hint ? null : quota.remaining_pct;
+      const known = Number.isFinite(pct);
+      const label = pctText(pct);
+      const offset = 131.95 * (1 - (known ? pct : 0) / 100);
+      readings[i].textContent = label;
+      readings[i].setAttribute("aria-label", `${role} 额度 ${label}`);
+      return `<div class="tri-ring-card">
+        <svg viewBox="0 0 52 52" aria-hidden="true">
+          <circle cx="26" cy="26" r="21" />
+          <circle cx="26" cy="26" r="21" transform="rotate(-90 26 26)" stroke-dasharray="131.95" stroke-dashoffset="${offset}"${known && pct > 0 ? "" : ' visibility="hidden"'} />
+          <text x="26" y="29" text-anchor="middle" font-size="11" font-weight="700">${label}</text>
+        </svg>
+        <div><strong>${role} · ${name}</strong><div class="card-meta">${esc(hint || detail)}</div>
+          ${hint ? "" : `<div class="card-meta">${esc(foot)}</div>`}</div>
+      </div>`;
+    }).join("");
+    document.getElementById("triRingsGrid").innerHTML = cards;
+    document.getElementById("triPopoverRings").innerHTML = cards;
+  }
+
+  function renderSlots(slots, agyStatus = latestSnapshot?.agy_status) {
     const slotsEl = document.getElementById("slotsContainer");
     const slotSelect = document.getElementById("directSlotSelect");
     const prevSel = slotSelect.value;
@@ -1362,12 +2048,17 @@
         opt.textContent = `${s.display_name} (${s.plan_type || "API"}${s.api_model ? " · " + s.api_model : ""} · ${balanceSummary}${s.logged_in && s.balance_low ? " · 余额偏低" : ""})`;
       } else {
         opt.textContent = s.logged_in
-          ? `${s.display_name} (${s.weekly_remaining_pct}% 剩余)`
+          ? `${s.display_name} (${s.api_model ? s.api_model + " · " : ""}${s.weekly_remaining_pct}% 剩余)`
           : `${s.display_name} (未登录)`;
       }
       slotSelect.appendChild(opt);
     }
-    if (slots.some(slot => slot.slot_id === prevSel)) slotSelect.value = prevSel;
+    const agyOpt = document.createElement("option");
+    agyOpt.value = "agy";
+    const agyLabel = agyStatus?.logged_in ? `${agyStatus.models?.length ?? 0} 个模型` : "未登录 agy";
+    agyOpt.textContent = `Antigravity CLI · 本机 Agy 额度 (${agyLabel})`;
+    slotSelect.appendChild(agyOpt);
+    if (prevSel === "agy" || slots.some(slot => slot.slot_id === prevSel)) slotSelect.value = prevSel;
     slotsEl.innerHTML = slots.map(renderSlotCard).join("");
   }
 
@@ -1429,14 +2120,15 @@
       const modelsCnt = (s.available_models || []).length;
       quotaLine = `端点 <span class="code-chip">${esc(s.api_base_url || "https://api.openai.com/v1")}</span> · Key <span class="code-chip">${esc(s.api_key_masked || "未设置")}</span> · 可用模型 <strong>${modelsCnt}</strong> 个${isLoggedIn ? " · API 按量计费" : ""} · ${balancePart} · 查询于 ${esc(checkedTimeStr)}${s.last_error ? ` · <span style="color:var(--red-text);">异常：${esc(s.last_error)}</span>` : ""}`;
     } else {
+      const oauthModelsCnt = (s.available_models || []).length;
       quotaLine = isLoggedIn
-        ? `${esc(s.email || s.codex_home)} · 周配额剩余 <strong>${rem}%</strong> (已用 ${used}%) · 重置 ${esc(s.weekly_resets_at || "未知")}`
+        ? `${esc(s.email || s.codex_home)} · 可用模型 <strong>${oauthModelsCnt}</strong> 个 · 周配额剩余 <strong>${rem}%</strong> (已用 ${used}%) · 重置 ${esc(s.weekly_resets_at || "未知")}`
         : `尚未登录 ChatGPT / Codex 账号 · 目录 <span class="code-chip">${esc(s.codex_home)}</span>`;
     }
     const barWidth = isApiSlot ? apiBarPct : Math.max(0, Math.min(100, rem));
     const sessTot = Number(s.session_in_tokens || 0) + Number(s.session_out_tokens || 0);
     const pendingUrl = (!isApiSlot && !isLoggedIn) ? (s.pending_auth_url || "") : "";
-    const apiModelList = Array.from(new Set([s.api_model, ...(s.available_models || [])].filter(Boolean)));
+    const apiModelList = Array.from(new Set([s.api_model, ...(s.available_models || [])].filter(m => m && m !== "cli-default")));
     const apiModelBarHtml = isApiSlot ? `
       <div class="api-model-bar">
         <label class="card-meta" for="slot-model-${esc(s.slot_id)}">默认模型</label>
@@ -1448,7 +2140,16 @@
         <button class="btn-sm" data-slot-act="fetch_models" data-sid="${esc(s.slot_id)}">刷新模型</button>
         <button class="btn-sm" data-edit-api-slot="${esc(s.slot_id)}">编辑配置</button>
       </div>
-    ` : "";
+    ` : (isLoggedIn ? `
+      <div class="api-model-bar">
+        <label class="card-meta" for="slot-model-${esc(s.slot_id)}">默认模型</label>
+        <select id="slot-model-${esc(s.slot_id)}" data-slot-model-select="${esc(s.slot_id)}">
+          <option value="cli-default" ${!s.api_model || s.api_model === "cli-default" ? "selected" : ""}>跟随 CLI 默认${apiModelList.length ? "" : "（点右侧刷新模型）"}</option>
+          ${apiModelList.map(m => `<option value="${esc(m)}" ${m === s.api_model ? "selected" : ""}>${esc(m)}</option>`).join("")}
+        </select>
+        <button class="btn-sm" data-slot-act="fetch_models" data-sid="${esc(s.slot_id)}">刷新模型</button>
+      </div>
+    ` : "");
 
     const oauthBoxHtml = pendingUrl ? `
       <div class="oauth-link-box">
@@ -1666,6 +2367,9 @@
     if (act === "login_link" || act === "login") {
       btn.disabled = true;
       btn.textContent = "生成链接中...";
+    } else if (act === "fetch_models" || act === "refresh") {
+      btn.disabled = true;
+      btn.textContent = act === "fetch_models" ? "刷新模型中..." : "刷新中...";
     }
     try {
       const snap = await callServerTool("app_manage_slot", { action: act, slot_id: sid });
@@ -1678,48 +2382,56 @@
       }
     } finally {
       btn.disabled = false;
-      if (act === "login_link" || act === "login") btn.innerHTML = originalContent;
+      if (act === "login_link" || act === "login" || act === "fetch_models" || act === "refresh") {
+        btn.innerHTML = originalContent;
+      }
     }
   });
 
 
   // ---------------- Helper: Build Grouped "<model>-<slotId>" Select Options ----------------
-  const GEMINI_REVIEW_OPTIONS = [
-    { value: "antigravity::gemini-inherit", label: "Gemini 本身 (Antigravity 当前主模型 · iqc-auditor)", slot_id: "antigravity", model: "gemini-inherit" },
-    { value: "antigravity::gemini-pro", label: "Gemini Pro (Antigravity 高配只读 IQC)", slot_id: "antigravity", model: "gemini-pro" },
-    { value: "antigravity::gemini-flash", label: "Gemini Flash (Antigravity 轻量省额 IQC)", slot_id: "antigravity", model: "gemini-flash" }
+  const NATIVE_IQC_TIER_OPTIONS = [
+    { value: "antigravity::gemini-inherit", label: "iqc-auditor · inherit (跟随当前主对话模型)", model: "gemini-inherit" },
+    { value: "antigravity::gemini-pro", label: "iqc-auditor · pro (宿主 Pro 档位)", model: "gemini-pro" },
+    { value: "antigravity::gemini-flash", label: "iqc-auditor · flash (宿主 Flash 档位)", model: "gemini-flash" },
+    { value: "antigravity::gemini-flash-lite", label: "iqc-auditor · flash_lite (宿主极轻档位)", model: "gemini-flash-lite" }
   ];
+  let lastModelOptionsKey = "";
 
-  function renderModelSelect(selectEl, customWrapEl, customInputEl, modelOptions, pinnedSlotId, modelName, useDefault, includeGeminiNative) {
+  function groupModelOptions(modelOptions) {
     const groups = new Map();
     (modelOptions || []).forEach(opt => {
       const g = opt.group || "可用模型";
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(opt);
     });
+    return groups;
+  }
 
+  function renderModelSelect(selectEl, customWrapEl, customInputEl, modelOptions, pinnedSlotId, modelName, useDefault, includeGeminiNative) {
+    const groups = groupModelOptions(modelOptions);
     const isGeminiPinned = includeGeminiNative && pinnedSlotId === "antigravity";
-    const effectiveDefault = useDefault && !isGeminiPinned;
+    const isAgyPinned = pinnedSlotId === "agy";
+    const isAutoPoolPinned = pinnedSlotId === "auto";
+    const effectiveDefault = useDefault && !isGeminiPinned && !isAgyPinned && !isAutoPoolPinned;
     const targetValue = effectiveDefault
       ? "__auto__"
       : (pinnedSlotId && modelName ? `${pinnedSlotId}::${modelName}` : "");
 
     let matched = effectiveDefault;
     let html = "";
-
+    const groupEntries = [...groups.entries()];
     if (includeGeminiNative) {
-      html += '<optgroup label="Antigravity 原生终审（Gemini 本身）">';
-      GEMINI_REVIEW_OPTIONS.forEach(gOpt => {
-        const isSel = isGeminiPinned && (gOpt.value === targetValue || (!modelName && gOpt.model === "gemini-inherit"));
-        if (isSel) matched = true;
-        html += `<option value="${esc(gOpt.value)}" ${isSel ? "selected" : ""}>${esc(gOpt.label)}</option>`;
-      });
-      html += "</optgroup>";
+      const rank = label => label.startsWith("Antigravity CLI · Gemini") ? 0
+        : label.startsWith("Antigravity CLI · Claude") ? 1
+        : label.startsWith("GPT 模型池") ? 2 : 3;
+      groupEntries.sort((a, b) => rank(a[0]) - rank(b[0]));
+    } else {
+      const rank = label => label.startsWith("GPT 模型池") ? 0 : 1;
+      groupEntries.sort((a, b) => rank(a[0]) - rank(b[0]));
     }
 
-    html += `<option value="__auto__" ${effectiveDefault ? "selected" : ""}>自动跟随各槽位 / 本机默认</option>`;
-
-    groups.forEach((opts, groupLabel) => {
+    groupEntries.forEach(([groupLabel, opts]) => {
       html += `<optgroup label="${esc(groupLabel)}">`;
       opts.forEach(o => {
         const isExact = !effectiveDefault && !isGeminiPinned && (
@@ -1732,6 +2444,27 @@
       html += "</optgroup>";
     });
 
+    if (includeGeminiNative) {
+      html += '<optgroup label="内置只读子代理（iqc-auditor · 4 档位）">';
+      NATIVE_IQC_TIER_OPTIONS.forEach(opt => {
+        const isSel = isGeminiPinned && (opt.value === targetValue || (!modelName && opt.model === "gemini-inherit"));
+        if (isSel) matched = true;
+        html += `<option value="${esc(opt.value)}" ${isSel ? "selected" : ""}>${esc(opt.label)}</option>`;
+      });
+      html += "</optgroup>";
+    }
+
+    html += `<option value="__auto__" ${effectiveDefault ? "selected" : ""}>自动跟随各槽位 / 本机默认</option>`;
+
+    if (isAgyPinned && !matched) {
+      // Discovery can be empty during startup. Preserve the configured route on save.
+      html += `<option selected value="agy::${esc(modelName)}">${esc(modelName || "默认")} [Agy]</option>`;
+      matched = true;
+    }
+    if (isAutoPoolPinned && !matched && modelName) {
+      html += `<option selected value="auto::${esc(modelName)}">${esc(modelName)} · 自动选有额度账号</option>`;
+      matched = true;
+    }
     const useCustom = !effectiveDefault && !isGeminiPinned && Boolean(modelName) && !matched;
     html += `<option value="__custom__" ${useCustom ? "selected" : ""}>自定义模型名...</option>`;
     selectEl.innerHTML = html;
@@ -1746,16 +2479,100 @@
   }
 
   function formatModelDisplay(useDefault, modelName, slotId) {
+    if (slotId === "auto" && modelName) return `${modelName} (自动路由有额度账号)`;
+    if (slotId === "agy") return `${modelName || "默认"} [Agy]`;
     if (slotId === "antigravity") {
-      if (modelName === "gemini-pro") return "Gemini Pro (原生 IQC)";
-      if (modelName === "gemini-flash") return "Gemini Flash (原生 IQC)";
-      return "Gemini 本身 (原生 IQC)";
+      if (modelName === "gemini-pro") return "iqc-auditor · pro";
+      if (modelName === "gemini-flash") return "iqc-auditor · flash";
+      if (modelName === "gemini-flash-lite") return "iqc-auditor · flash_lite";
+      return "iqc-auditor · inherit";
     }
     if (useDefault || !modelName) return "跟随槽位默认";
     return slotId ? `${modelName}-${slotId}` : modelName;
   }
 
+  function renderAdvisorModelSelect(modelOptions, cfg) {
+    const select = document.getElementById("advisorModelSelect");
+    const groups = groupModelOptions((modelOptions || []).filter(opt => opt.slot_id !== "auto"));
+    const isClaude = group => group.startsWith("Antigravity CLI · Claude");
+    const labels = [...groups.keys()].sort((a, b) => Number(isClaude(b)) - Number(isClaude(a)));
+    let html = '<option value="">-- 请选择顾问模型（如 Agy Claude） --</option>';
+    for (const label of labels) {
+      html += `<optgroup label="${esc(label)}">`;
+      for (const opt of groups.get(label)) {
+        html += `<option value="${esc(opt.value)}">${esc(opt.label)}</option>`;
+      }
+      html += "</optgroup>";
+    }
+    select.innerHTML = html;
+    if (cfg.advisor_slot_id && cfg.advisor_model) {
+      const pinned = `${cfg.advisor_slot_id}::${cfg.advisor_model}`;
+      if (!(modelOptions || []).some(opt => opt.value === pinned)) {
+        select.add(new Option(`${cfg.advisor_model} [${cfg.advisor_slot_id}] · 已保存`, pinned));
+      }
+      select.value = pinned;
+    }
+  }
+
+  function renderAdvisorGatePanel(snap) {
+    const g = snap.tribody?.gates || {};
+    const status = document.getElementById("advisorGateStatus");
+    status.textContent = `关口余 ${g.remaining ?? "--"}/${g.limit ?? "--"} (${g.window_hours || 5}h)`;
+    status.classList.toggle("pill-red", g.mode === "circuit_breaker");
+    status.classList.toggle("pill-amber", g.mode === "unknown_quota");
+    status.classList.toggle("pill-green", g.mode === "normal");
+    const gateNames = new Map(Array.from(document.getElementById("advisorGateType").options, opt => [opt.value, opt.text]));
+    document.getElementById("advisorGatesList").innerHTML = (g.recent || []).slice(0, 6).map(record => {
+      const at = new Date(record.at);
+      const time = Number.isFinite(at.getTime()) ? at.toLocaleString("zh-CN", { hour12: false }) : "—";
+      return `<div><strong>${esc(gateNames.get(record.gate) || record.gate)}</strong>
+        ${record.override ? '<span class="pill pill-amber">override=true</span>' : ""}
+        <time class="card-meta">${esc(time)}</time><div>${esc((record.reason || "").slice(0, 120))}</div></div>`;
+    }).join("") || '<div class="card-meta">暂无关口记录</div>';
+  }
+
+  function updateAdvisorAutoStatus(cfg) {
+    const el = document.getElementById("advisorAutoStatus");
+    if (!el) return;
+    const settings = cfg || {};
+    if (settings.auto_advisor_enabled === false) {
+      el.textContent = "○ 自动顾问已关闭（仅支持在下方手动请示顾问）";
+      el.style.color = "";
+      return;
+    }
+    const model = String(settings.advisor_model || "").trim();
+    if (!model) {
+      el.textContent = "⚠ 自动顾问已开启，但尚未选定顾问模型——请在下方下拉框选择 Agy Claude 模型后即自动生效";
+      el.style.color = "var(--amber)";
+      return;
+    }
+    el.textContent = `✓ 全自动顾问已就绪 · 遇关键关口将自动调用 ${model}（5h 防烧护栏生效中）`;
+    el.style.color = "var(--green)";
+  }
+
+  function parseMustConsultProjects(raw) {
+    const seen = new Set();
+    const list = [];
+    for (const part of String(raw || "").split(/[,，]/)) {
+      const item = part.trim();
+      if (!item || seen.has(item)) continue;
+      seen.add(item);
+      list.push(item);
+    }
+    return list;
+  }
+
+  function restoreWriteControlState(el) {
+    if (document.body.classList.contains("lan-readonly") || window.__lanInfo?.client_read_only === true) {
+      if (typeof applyReadOnlyLanGuards === "function") applyReadOnlyLanGuards();
+    } else {
+      el.disabled = false;
+    }
+  }
+
   function renderStrategy(snap, updateControls) {
+    renderTribodyQuotaStrip(snap);
+    renderAdvisorGatePanel(snap);
     const cfg = snap.settings || {};
     const useDef = cfg.use_cli_default_model !== false;
     const wEffort = cfg.work_reasoning_effort || cfg.reasoning_effort || "auto";
@@ -1768,7 +2585,34 @@
     const workDisp = formatModelDisplay(useDef, cfg.work_model, cfg.work_slot_id);
     const revDisp = formatModelDisplay(useDef, cfg.review_model, cfg.review_slot_id);
     const summaryText = `写码 ${workDisp} (${wEffort}) · 终审 ${revDisp} (${rEffort}) · 并发 ${maxParLabel} · 账本护栏 ${reqState ? "开" : "关"} · 递进 ${nestedOn ? "开" : "关"}`;
-    if (!updateControls) return summaryText;
+    updateAdvisorAutoStatus(cfg);
+    const codexChk = document.getElementById("codexEnabledChk");
+    if (codexChk && !codexChk.disabled) {
+      codexChk.checked = cfg.codex_enabled !== false;
+    }
+    const modelOptsKey = JSON.stringify((snap.model_options || []).map(o => o.value));
+    const modelOptionsChanged = modelOptsKey !== lastModelOptionsKey;
+    if (!updateControls) {
+      if (modelOptionsChanged) {
+        const workSel = document.getElementById("workModelSelect");
+        const revSel = document.getElementById("reviewModelSelect");
+        const advSel = document.getElementById("advisorModelSelect");
+        const focused = document.activeElement;
+        if (focused !== workSel && focused !== revSel && focused !== advSel) {
+          lastModelOptionsKey = modelOptsKey;
+          const curWork = parseModelSelection("workModelSelect", "workCustomInput");
+          const curRev = parseModelSelection("reviewModelSelect", "reviewCustomInput");
+          const curAdv = parseModelSelection("advisorModelSelect");
+          renderModelSelect(workSel, document.getElementById("workCustomWrap"), document.getElementById("workCustomInput"),
+            snap.model_options, curWork.slotId, curWork.model, curWork.isAuto, false);
+          renderModelSelect(revSel, document.getElementById("reviewCustomWrap"), document.getElementById("reviewCustomInput"),
+            snap.model_options, curRev.slotId, curRev.model, curRev.isAuto, true);
+          renderAdvisorModelSelect(snap.model_options, curAdv.model ? { advisor_slot_id: curAdv.slotId, advisor_model: curAdv.model } : cfg);
+        }
+      }
+      return summaryText;
+    }
+    lastModelOptionsKey = modelOptsKey;
 
     document.getElementById("strategyActiveNote").textContent = `当前生效 · ${summaryText}`;
     renderModelSelect(
@@ -1791,6 +2635,12 @@
       useDef,
       true
     );
+    renderAdvisorModelSelect(snap.model_options, cfg);
+    document.getElementById("autoAdvisorChk").checked = cfg.auto_advisor_enabled !== false;
+    const mustConsultEl = document.getElementById("mustConsultProjectsInput");
+    if (document.activeElement !== mustConsultEl) {
+      mustConsultEl.value = (cfg.must_consult_projects || []).join(", ");
+    }
     document.getElementById("workEffortSelect").value = wEffort;
     document.getElementById("reviewEffortSelect").value = rEffort;
     document.getElementById("serviceTierSelect").value = cfg.service_tier || "fast";
@@ -1812,21 +2662,22 @@
   });
 
   document.getElementById("codexEnabledChk").addEventListener("change", async (ev) => {
-    const previous = !ev.target.checked;
-    ev.target.disabled = true;
+    const el = ev.target;
+    const next = el.checked;
+    const previous = !next;
+    el.disabled = true;
     try {
-      const next = ev.target.checked;
       const snap = await callServerTool("app_update_settings", { settings: { codex_enabled: next } });
-      if (!snap?.summary || snap.operation?.ok === false) {
+      if (!snap?.summary || snap === latestSnapshot || snap.operation?.ok === false || snap?.isError === true) {
         throw new Error(snap?.operation?.error || snap?.error || "未收到设置保存结果");
       }
       renderDashboard(snap, { syncControls: true });
       showToast(next ? "已开启外部 Codex / API 蜂群引擎" : "已切换为纯 Antigravity 原生蜂群模式");
     } catch (err) {
-      ev.target.checked = previous;
+      el.checked = previous;
       showToast("⚠️ 保存 Codex 引擎开关失败" + (err?.message ? "：" + err.message : ""));
     } finally {
-      ev.target.disabled = false;
+      restoreWriteControlState(el);
     }
   });
 
@@ -1844,14 +2695,59 @@
     return { isAuto: false, slotId: "", model: val };
   }
 
+  document.getElementById("autoAdvisorChk").addEventListener("change", async (ev) => {
+    const el = ev.target;
+    const next = el.checked;
+    const previous = !next;
+    el.disabled = true;
+    try {
+      const snap = await callServerTool("app_update_settings", { settings: { auto_advisor_enabled: next } });
+      if (!snap?.summary || snap === latestSnapshot || snap.operation?.ok === false || snap?.isError === true) {
+        throw new Error(snap?.operation?.error || snap?.error || "未收到设置保存结果");
+      }
+      renderDashboard(snap, { syncControls: true });
+      showToast(next ? "✓ 已开启自动顾问把关" : "✓ 已关闭自动顾问把关（仅保留手动请示）");
+    } catch (err) {
+      el.checked = previous;
+      updateAdvisorAutoStatus(latestSnapshot?.settings || { auto_advisor_enabled: previous });
+      showToast("⚠️ 保存自动顾问开关失败" + (err?.message ? "：" + err.message : ""));
+    } finally {
+      restoreWriteControlState(el);
+    }
+  });
+
+  document.getElementById("advisorModelSelect").addEventListener("change", async (ev) => {
+    const el = ev.target;
+    const advisor = parseModelSelection("advisorModelSelect");
+    el.disabled = true;
+    try {
+      const snap = await callServerTool("app_update_settings", {
+        settings: { advisor_slot_id: advisor.slotId, advisor_model: advisor.model }
+      });
+      if (!snap?.summary || snap === latestSnapshot || snap.operation?.ok === false || snap?.isError === true) {
+        throw new Error(snap?.operation?.error || snap?.error || "未收到设置保存结果");
+      }
+      renderDashboard(snap, { syncControls: true });
+      showToast(advisor.model ? `✓ 已选定顾问模型：${advisor.model}` : "✓ 已清空顾问模型");
+    } catch (err) {
+      renderAdvisorModelSelect(latestSnapshot?.model_options, latestSnapshot?.settings || {});
+      updateAdvisorAutoStatus(latestSnapshot?.settings || {});
+      showToast("⚠️ 保存顾问模型失败" + (err?.message ? "：" + err.message : ""));
+    } finally {
+      restoreWriteControlState(el);
+    }
+  });
+
   document.getElementById("saveStrategyBtn").addEventListener("click", async () => {
     const w = parseModelSelection("workModelSelect", "workCustomInput");
     const r = parseModelSelection("reviewModelSelect", "reviewCustomInput");
-    const useDefaultForCodex = w.isAuto && (r.isAuto || r.slotId === "antigravity");
+    const advisor = parseModelSelection("advisorModelSelect");
+    const useDefaultForCodex = w.isAuto && (r.isAuto || r.slotId === "antigravity" || r.slotId === "agy");
     const wEffort = document.getElementById("workEffortSelect").value;
     const rEffort = document.getElementById("reviewEffortSelect").value;
     const rawPar = parseInt(document.getElementById("maxParallelSelect").value, 10);
     const maxPar = Number.isFinite(rawPar) && rawPar >= 0 ? rawPar : 0;
+    const mustConsultProjects = parseMustConsultProjects(document.getElementById("mustConsultProjectsInput").value);
 
     const patch = {
       use_cli_default_model: useDefaultForCodex,
@@ -1861,6 +2757,9 @@
       review_slot_id: r.slotId,
       review_model: r.model || (latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.review_model : ""),
       review_reasoning_effort: rEffort,
+      advisor_slot_id: advisor.slotId,
+      advisor_model: advisor.model,
+      must_consult_projects: mustConsultProjects,
       service_tier: document.getElementById("serviceTierSelect").value,
       max_parallel_workers: maxPar,
       require_state_doc: document.getElementById("requireStateDocChk").checked,
@@ -1868,6 +2767,10 @@
       inject_guardrails: document.getElementById("injectGuardrailsChk").checked
     };
     const snap = await callServerTool("app_update_settings", { settings: patch });
+    if (!snap?.summary || snap === latestSnapshot || snap.operation?.ok === false || snap?.isError === true) {
+      showToast("⚠️ " + (snap?.operation?.error || snap?.error || "模型路由保存失败"));
+      return;
+    }
     renderDashboard(snap, { syncControls: true });
     showToast("✓ 全部模型路由与蜂群策略已保存生效");
   });
@@ -1877,7 +2780,30 @@
       settings: { use_cli_default_model: true, work_slot_id: "", review_slot_id: "" }
     });
     renderDashboard(snap, { syncControls: true });
+    if (snap?.operation?.ok === false || snap?.isError === true) return;
     showToast("✓ 已恢复为自动跟随各槽位默认模型");
+  });
+
+  document.getElementById("refreshStrategyModelsBtn").addEventListener("click", async () => {
+    const btn = document.getElementById("refreshStrategyModelsBtn");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "刷新模型中...";
+    try {
+      const snap = await callServerTool("app_refresh_all", {});
+      if (!snap || snap === latestSnapshot || snap?.isError === true) {
+        showToast("⚠️ 刷新模型失败" + (snap?.operation?.error ? "：" + snap.operation.error : ""));
+        return;
+      }
+      renderDashboard(snap, { syncControls: true });
+      const count = Array.isArray(snap.model_options) ? snap.model_options.length : 0;
+      showToast(`✓ 已刷新全部槽位与本机默认模型（共 ${count} 项可选）`);
+    } catch (err) {
+      showToast("⚠️ 刷新模型失败：" + (err?.message || "未知错误"));
+    } finally {
+      btn.textContent = orig;
+      restoreWriteControlState(btn);
+    }
   });
 
   document.querySelectorAll("button[data-preset]").forEach(btn => {
@@ -1911,9 +2837,62 @@
       }
       const snap = await callServerTool("app_update_settings", { settings: patch });
       renderDashboard(snap, { syncControls: true });
+      if (snap?.operation?.ok === false || snap?.isError === true) return;
       showToast("✓ 已切换预设：" + label);
     });
   });
+
+  function selectedAgyModel(selectId) {
+    const value = document.getElementById(selectId).value;
+    return value.startsWith("agy::") ? value.slice(5) : "";
+  }
+
+  async function consultAdvisor(execute) {
+    const userGoal = document.getElementById("advisorGoalInput").value.trim();
+    if (!userGoal) {
+      showToast("⚠️ 请先填写顾问需要把关的目标");
+      return;
+    }
+    const modelId = selectedAgyModel("advisorModelSelect");
+    if (execute && !modelId) {
+      showToast("⚠️ 请先在上方选择要使用的 Agy 顾问模型");
+      return;
+    }
+    const consultBtn = document.getElementById("advisorConsultBtn");
+    const copyBtn = document.getElementById("advisorCopyBriefBtn");
+    consultBtn.disabled = copyBtn.disabled = true;
+    try {
+      const snap = await callServerTool("app_manage_tribody", {
+        action: "consult_advisor", gate: document.getElementById("advisorGateType").value,
+        user_goal: userGoal, verified_facts: document.getElementById("advisorFactsInput").value.trim(),
+        option_a: document.getElementById("advisorOptAInput").value.trim(),
+        option_b: document.getElementById("advisorOptBInput").value.trim(),
+        override: document.getElementById("advisorOverrideChk").checked,
+        execute, model_id: modelId, workspace_dir: getActiveWorkspacePath()
+      });
+      const op = snap?.operation;
+      renderDashboard(snap, { silent: true });
+      if (!op?.ok) {
+        showToast("⚠️ " + (op?.error || op?.message || snap?.error || "未收到顾问关口操作结果"));
+      } else if (op.skipped) {
+        showToast("✓ 智能自判免把关（0 扣额）：" + (op.message || "常规任务无需请示顾问，勾选强制直请可覆盖"));
+      } else if (execute) {
+        showToast("✓ " + (op.message || "顾问简报已派发，可前往『账本与监控』查看"));
+      } else if (op.brief) {
+        const copied = await copyText(op.brief);
+        showToast(copied ? "✓ " + (op.message || "已预留关口并复制极简简报") : "已预留关口，但复制极简简报失败");
+      } else {
+        showToast("⚠️ 已预留关口，但未收到极简简报");
+      }
+    } catch (err) {
+      showToast("⚠️ " + (err?.message || "顾问关口请求失败"));
+    } finally {
+      consultBtn.disabled = copyBtn.disabled = false;
+    }
+  }
+
+  document.getElementById("advisorConsultBtn").addEventListener("click", () => consultAdvisor(true));
+  document.getElementById("advisorCopyBriefBtn").addEventListener("click", () => consultAdvisor(false));
 
   document.getElementById("runDirectBtn").addEventListener("click", async () => {
     const mode = document.getElementById("directModeSelect").value;
@@ -1933,7 +2912,19 @@
       prompt: document.getElementById("directPromptInput").value.trim() || "只回复这一句: GPT 已接通",
       wait: mode === "check"
     };
+    if (payload.slot_id === "agy") {
+      const roleSelect = mode === "review" ? "reviewModelSelect" : "workModelSelect";
+      const model = selectedAgyModel(roleSelect) || selectedAgyModel("advisorModelSelect");
+      if (model) payload.model_override = model;
+    }
     const snap = await callServerTool("app_run_direct_task", { payload });
+    if (payload.slot_id === "agy" && !snap?.operation?.ok) {
+      const message = snap?.operation?.error || snap?.error || "未收到 Agy 任务提交结果";
+      document.getElementById("directRunHint").textContent = message;
+      renderDashboard(snap, { silent: true });
+      showToast("⚠️ " + message);
+      return;
+    }
     document.getElementById("directRunHint").textContent = "已提交，可在『账本与监控』查看详情";
     renderDashboard(snap);
     switchMainTab("tab-monitor");
@@ -2068,7 +3059,145 @@
     }
   }
 
+  const updatingDecisions = new Set();
+
+  function renderPendingDecision(d, compact = false) {
+    const id = esc(d.decision_id);
+    const disabled = updatingDecisions.has(d.decision_id) ? " disabled" : "";
+    const buttons = d.options.map(option => `
+      <button type="button" class="btn-sm${option === d.recommended ? " btn-primary" : ""}"
+        data-dec-id="${id}" data-choice="${esc(option)}" data-write-action${disabled}>${esc(option)}</button>`).join("");
+    return `<div class="decision-card">
+      <strong>${esc(d.question)}</strong>
+      ${compact ? "" : `<time class="card-meta">${esc(d.created_at)}</time>`}
+      <div class="decision-opts">${buttons}
+        <button type="button" class="btn-sm" data-dec-dismiss="${id}" data-write-action${disabled}>忽略</button>
+      </div>
+    </div>`;
+  }
+
+  function renderDecisions(snap) {
+    const decisions = Array.isArray(snap?.tribody?.decisions) ? snap.tribody.decisions : [];
+    const pending = decisions.filter(d => d.status === "pending");
+    const count = document.getElementById("decisionsPendingCount");
+    if (count) {
+      count.textContent = `${pending.length} 项待定`;
+      count.className = pending.length ? "pill pill-amber" : "pill";
+    }
+    const list = document.getElementById("decisionsList");
+    if (list) {
+      const resolved = decisions.filter(d => d.status === "resolved").map(d => `
+        <div class="decision-card">
+          <strong>${esc(d.question)}</strong> <span>✓ 已拍板：${esc(d.chosen)}</span>
+          <button type="button" class="btn-sm" data-dec-notify data-question="${esc(d.question)}"
+            data-choice="${esc(d.chosen)}" data-write-action>通知 Gemini 按此执行</button>
+        </div>`);
+      list.innerHTML = [...pending.map(d => renderPendingDecision(d)), ...resolved].join("") ||
+        "暂无待拍板事项；遇到关键分叉时可在此记录选项并一键拍板";
+    }
+    const popover = document.getElementById("triPopoverDecisions");
+    if (popover) {
+      popover.innerHTML = pending.slice(0, 2).map(d => renderPendingDecision(d, true)).join("") || "无待拍板事项";
+    }
+  }
+
+  async function saveDecision(args) {
+    const snap = await callServerTool("app_manage_tribody", args);
+    if (!snap?.operation?.ok) throw new Error(snap?.operation?.error || "更新待拍板事项失败");
+    renderDashboard(snap, { silent: true });
+  }
+
+  async function handleDecisionClick(event) {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    const { decNotify, question, choice, decId, decDismiss } = button.dataset;
+    if (decNotify !== undefined) {
+      await sendToGemini(`关于「${question}」，已拍板选择「${choice}」，请按此执行。`);
+      return;
+    }
+    const id = decId || decDismiss;
+    if (!id || updatingDecisions.has(id)) return;
+    updatingDecisions.add(id);
+    try {
+      await saveDecision(decDismiss
+        ? { action: "dismiss_decision", decision_id: id }
+        : { action: "resolve_decision", decision_id: id, chosen: choice });
+      showToast(decDismiss ? "已忽略该事项" : `已拍板：${choice}`);
+    } catch (error) {
+      showToast("⚠️ " + error.message);
+    } finally {
+      updatingDecisions.delete(id);
+      if (latestSnapshot) renderDecisions(latestSnapshot);
+    }
+  }
+
+  for (const id of ["decisionsList", "triPopoverDecisions"]) {
+    document.getElementById(id)?.addEventListener("click", handleDecisionClick);
+  }
+  const decisionDialog = document.getElementById("decisionDialog");
+  document.getElementById("newDecisionBtn")?.addEventListener("click", () => decisionDialog.showModal());
+  const decisionSubmit = document.getElementById("decSubmitBtn");
+  async function submitDecision(event) {
+    event.preventDefault();
+    if (decisionSubmit.disabled) return;
+    const question = document.getElementById("decQuestionInput").value.trim();
+    const options = document.getElementById("decOptionsInput").value.split(/[,，\r\n]/).map(s => s.trim()).filter(Boolean);
+    const recommended = document.getElementById("decRecInput").value.trim();
+    if (!question || options.length < 1 || options.length > 6) {
+      showToast("请填写问题，并输入 1 至 6 个备选项");
+      return;
+    }
+    decisionSubmit.disabled = true;
+    try {
+      await saveDecision({ action: "create_decision", question, options, recommended });
+      decisionDialog.close();
+      decisionSubmit.form.reset();
+      showToast("已创建待拍板事项");
+    } catch (error) {
+      showToast("⚠️ " + error.message);
+    } finally {
+      decisionSubmit.disabled = false;
+    }
+  }
+  decisionSubmit?.addEventListener("click", submitDecision);
+  decisionSubmit?.form?.addEventListener("submit", submitDecision);
+
+  function renderTaskStageCharge(t) {
+    const stages = ["接单", "施工", "审计", "完工"];
+    let active = -1;
+    if (t.status === "completed") active = stages.length;
+    else if (t.status === "queued") active = 0;
+    else if (["failed", "cancelled", "boundary_violation"].includes(t.status)) active = 2;
+    else if (["running", "native_delegated"].includes(t.status)) active = t.mode === "review" ? 2 : 1;
+    const label = stages[active] || (active === stages.length ? "已完工" : "未知");
+    return `<div class="stage-charge" role="img" aria-label="任务阶段：${label}" title="阶段：接单 / 施工 / 审计 / 完工">
+      ${stages.map((_, i) => `<span class="${i < active ? "done" : i === active ? "active" : ""}"></span>`).join("")}
+    </div>`;
+  }
+
+  let highlightedTaskId = null;
+  let highlightTimer;
+  function focusTaskCard(taskId) {
+    if (typeof switchMainTab === "function") switchMainTab("tab-monitor");
+    const cards = document.querySelectorAll("#tasksFeedContainer [data-task-id]");
+    const card = Array.from(cards).find(el => el.dataset.taskId === taskId);
+    clearTimeout(highlightTimer);
+    for (const el of cards) {
+      if (el.dataset.taskId === highlightedTaskId) el.style.removeProperty("border-color");
+    }
+    highlightedTaskId = card ? taskId : null;
+    (card || document.getElementById("taskQueueCard"))?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (card) {
+      card.style.borderColor = "var(--hub)";
+      highlightTimer = setTimeout(() => {
+        document.querySelector(`#tasksFeedContainer #queue-${CSS.escape(taskId)}`)?.style.removeProperty("border-color");
+        highlightedTaskId = null;
+      }, 1800);
+    }
+  }
+
   function renderMonitor(snap) {
+    renderDecisions(snap);
     // Render Locks Table
     const locksBody = document.getElementById("locksTableBody");
     const locks = snap.locks || [];
@@ -2091,25 +3220,36 @@
     // Render Tasks Feed
     const feedEl = document.getElementById("tasksFeedContainer");
     const tasks = snap.tasks || [];
+    const popover = document.getElementById("triPopoverTasks");
+    if (popover) {
+      popover.innerHTML = getLiveWorkers(snap).workers.map(worker => {
+        const t = { ...worker, status: "running" };
+        return `<div><strong>${esc(t.title)}</strong>
+          <span class="card-meta">${esc(t.model)} · ${formatElapsed(t)}</span>
+          ${renderTaskStageCharge(t)}</div>`;
+      }).join("") || "当前无活跃工蜂";
+    }
     if (!tasks.length) {
       feedEl.innerHTML = '<div style="color:var(--text-dim);text-align:center;padding:14px 0;">暂无蜂群任务记录</div>';
     } else {
+      const expanded = new Set(Array.from(feedEl.querySelectorAll("details[open]"),
+        el => el.closest("[data-task-id]").dataset.taskId));
       feedEl.innerHTML = tasks.map(t => {
         let badgeCls = "";
         if (t.status === "running") badgeCls = "pill-amber";
         else if (t.status === "completed") badgeCls = "pill-green";
         else if (t.status === "native_delegated") badgeCls = "pill-blue";
-        else if (t.status === "failed" || t.status === "boundary_violation") badgeCls = "pill-red";
+        else if (["failed", "cancelled", "boundary_violation"].includes(t.status)) badgeCls = "pill-red";
 
         const violHtml = (t.boundary_violations && t.boundary_violations.length)
           ? `<div style="margin-top:6px;color:var(--red-text);font-weight:600;">越界修改告警：${t.boundary_violations.map(esc).join(", ")}</div>`
           : "";
         const changedHtml = (t.changed_files && t.changed_files.length)
           ? `<div style="margin-top:5px;">改动文件：${t.changed_files.map(f => `<span class="code-chip">${esc(f)}</span>`).join("")}</div>`
-          : "";
+          : '<div>改动文件：无记录</div>';
 
         return `
-          <div class="task-box" id="queue-${esc(t.task_id)}">
+          <div class="task-box" id="queue-${esc(t.task_id)}" data-task-id="${esc(t.task_id)}"${highlightedTaskId === t.task_id ? ' style="border-color:var(--hub)"' : ""}>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                 <strong>${esc(t.title)}</strong>
@@ -2117,17 +3257,23 @@
                 <span class="code-chip">${esc(t.mode)}</span>
                 <span class="card-meta">槽位 ${esc(t.slot_label || t.slot_id)} · 模型 ${esc(t.model)} · 思考 ${esc(t.reasoning_effort)}</span>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;">
+              <div class="card-actions">
                 <span class="card-meta">Token: ${fmtTokens((t.in_tokens || 0) + (t.out_tokens || 0))}</span>
                 <span class="elapsed">${formatElapsed(t)}</span>
+                <button type="button" class="btn-sm" data-task-transcript="${esc(t.task_id)}">看进展</button>
                 ${t.status === "running" ? `<button class="btn-danger btn-sm" data-task-cancel="${esc(t.task_id)}">终止</button>` : ""}
               </div>
             </div>
             ${t.status === "running" ? `<div class="log-tail truncate" title="${esc(workerLog(t))}">${esc(workerLog(t))}</div>` : ""}
-            ${changedHtml}
+            ${renderTaskStageCharge(t)}
             ${violHtml}
             ${t.error ? `<div style="margin-top:6px;color:var(--red-text);white-space:pre-wrap;font-size:11.5px;">${esc(t.error)}</div>` : ""}
-            ${t.summary ? `<div style="margin-top:6px;color:var(--text-sec);white-space:pre-wrap;font-size:12px;">${esc(t.summary.slice(0, 600))}</div>` : ""}
+            <details${expanded.has(t.task_id) ? " open" : ""}>
+              <summary>展开详情${t.summary ? ` · ${esc(t.summary.slice(0, 80))}${t.summary.length > 80 ? "…" : ""}` : ""}</summary>
+              <div>引擎 <span class="code-chip">${esc(t.engine || "—")}</span> · 会话 ID <span class="code-chip">${esc(t.session_id || "—")}</span></div>
+              ${changedHtml}
+              ${t.summary ? `<div style="white-space:pre-wrap;">${esc(t.summary)}</div>` : ""}
+            </details>
           </div>
         `;
       }).join("");
@@ -2387,46 +3533,701 @@
     if (!btn) return;
     const snap = await callServerTool("app_manage_task_or_lock", { action: "release_lock", target_id: btn.dataset.lockRelease });
     renderDashboard(snap);
+    if (snap?.operation?.ok === false || snap?.isError === true) return;
     showToast("已释放指定文件领地锁");
   });
 
   document.getElementById("clearAllLocksBtn").addEventListener("click", async () => {
     const snap = await callServerTool("app_manage_task_or_lock", { action: "clear_locks", target_id: "" });
     renderDashboard(snap);
+    if (snap?.operation?.ok === false || snap?.isError === true) return;
     showToast("已清空所有残留领地锁");
   });
 
-  async function handleTaskCancel(ev) {
-    const btn = ev.target.closest("button[data-task-cancel]");
-    if (!btn) return;
-    btn.disabled = true;
+  async function cancelTask(taskId) {
     try {
-      const snap = await callServerTool("app_manage_task_or_lock", { action: "cancel_task", target_id: btn.dataset.taskCancel });
+      const snap = await callServerTool("app_manage_task_or_lock", { action: "cancel_task", target_id: taskId });
       renderDashboard(snap);
       if (snap?.operation?.ok) showToast("已终止该任务并释放锁");
+      return Boolean(snap?.operation?.ok);
     } catch (error) {
       showToast("终止任务失败：" + error.message);
-    } finally {
-      btn.disabled = false;
+      return false;
     }
   }
 
-  document.getElementById("tasksFeedContainer").addEventListener("click", handleTaskCancel);
+  async function handleTaskAction(ev) {
+    const tid = ev.target.closest("button[data-task-transcript]")?.dataset.taskTranscript;
+    if (tid) return taskDrawer.open(tid);
+    const btn = ev.target.closest("button[data-task-cancel]");
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await cancelTask(btn.dataset.taskCancel);
+    } finally {
+      btn.disabled = Boolean(window.__lanInfo?.client_read_only);
+    }
+  }
+
+  document.getElementById("tasksFeedContainer").addEventListener("click", handleTaskAction);
   const liveWorkers = document.getElementById("liveWorkers");
-  liveWorkers.addEventListener("click", handleTaskCancel);
+  liveWorkers.addEventListener("click", handleTaskAction);
   liveWorkers.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-live-monitor]");
     if (!btn) return;
     switchMainTab("tab-monitor");
     const queue = document.getElementById("taskQueueCard");
     queue.focus({ preventScroll: true });
-    const task = document.getElementById(`queue-${btn.closest(".worker-row").dataset.taskId}`);
+    const task = queue.querySelector(`#queue-${CSS.escape(btn.closest(".worker-row").dataset.taskId)}`);
     (task || queue).scrollIntoView({ block: "nearest" });
   });
 
 
+  // ---------------- On-demand worker transcript ----------------
+  const taskDrawer = (() => {
+    const drawer = document.getElementById("taskTranscriptDrawer");
+    const backdrop = document.getElementById("taskTranscriptBackdrop");
+    const title = document.getElementById("transcriptDrawerTitle");
+    const pill = document.getElementById("transcriptStatusPill");
+    const elapsed = document.getElementById("transcriptElapsedText");
+    const cancelBtn = document.getElementById("transcriptCancelBtn");
+    const metaLine = document.getElementById("transcriptMetaLine");
+    const switcher = document.getElementById("transcriptTaskSwitcher");
+    const chatBtn = document.getElementById("transcriptModeChatBtn");
+    const rawBtn = document.getElementById("transcriptModeRawBtn");
+    const autoScroll = document.getElementById("transcriptAutoScrollChk");
+    const scrollWrap = document.getElementById("transcriptScrollWrap");
+    const chat = document.getElementById("transcriptChatList");
+    const raw = document.getElementById("transcriptRawPre");
+    const hint = document.getElementById("transcriptFooterHint");
+    let current = null;
+    let requestSeq = 0;
+    let pollTimer = null;
+
+    function stopPolling() {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+      requestSeq++;
+    }
+
+    function updateCancel() {
+      cancelBtn.disabled = current?.status !== "running" || current.cancelling || Boolean(window.__lanInfo?.client_read_only);
+    }
+
+    function renderSwitcher() {
+      const tasks = latestSnapshot?.tasks || [];
+      const choices = new Map();
+      function add(task, running) {
+        const id = task.task_id;
+        if (!id || choices.has(id)) return;
+        const active = id === current.id;
+        choices.set(id, {
+          id, active, running: active ? current.status === "running" : running,
+          label: task.title || task.slot_label || id
+        });
+      }
+      for (const worker of getLiveWorkers(latestSnapshot).workers) add(worker, true);
+      for (const task of tasks) if (task.status === "running") add(task, true);
+      add({ task_id: current.id, title: title.textContent }, false);
+      const limit = choices.size + 4;
+      for (const task of tasks) {
+        if (choices.size >= limit) break;
+        add(task, false);
+      }
+      const key = JSON.stringify([...choices.values()]);
+      if (key === current.switchKey) return;
+      current.switchKey = key;
+      switcher.hidden = choices.size < 2;
+      switcher.replaceChildren();
+      if (switcher.hidden) return;
+      for (const { id, active, running, label } of choices.values()) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-sm";
+        btn.dataset.taskTranscript = id;
+        btn.setAttribute("aria-pressed", String(active));
+        btn.title = label + " · " + id;
+        btn.textContent = (running ? "● " : "") + label;
+        switcher.appendChild(btn);
+        if (active) btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
+
+    function renderHeader(data) {
+      const task = data.task;
+      const status = current.status;
+      title.textContent = task.title || current.id;
+      pill.textContent = status;
+      pill.className = "pill " + (status === "running" ? "pill-amber" : status === "completed" ? "pill-green"
+        : ["failed", "cancelled", "boundary_violation"].includes(status) ? "pill-red" : "pill-blue");
+      elapsed.textContent = formatElapsed({ ...task, elapsed_seconds: data.elapsed_seconds ?? task.elapsed_seconds });
+      const tokens = fmtTokens((task.in_tokens || 0) + (task.out_tokens || 0));
+      metaLine.textContent = [current.id, "槽位 " + (task.slot_label || task.slot_id || "—"),
+        "模型 " + (task.model || "—"), "思考 " + (task.reasoning_effort || "—"),
+        "Token " + tokens, "改动 " + (task.changed_files?.length || 0) + " 个文件"].join(" · ");
+      updateCancel();
+      renderSwitcher();
+    }
+
+    function appendEvent({ kind, title, body, meta }) {
+      const foldLabel = { prompt: "派工指令", exec: "命令执行", patch: "文件补丁" }[kind];
+      const card = document.createElement(foldLabel ? "details" : "article");
+      const content = document.createElement("div");
+      if (foldLabel) {
+        card.className = "chat-fold";
+        const summary = document.createElement("summary");
+        const detail = meta && typeof meta === "object" ? Object.entries(meta).map(([k, v]) => k + " " + v).join(" · ") : meta;
+        summary.textContent = [foldLabel, title !== foldLabel && title].filter(Boolean).join(" · ");
+        if (detail) {
+          const info = document.createElement("small");
+          info.textContent = detail;
+          summary.appendChild(info);
+        }
+        card.appendChild(summary);
+        content.textContent = body || "";
+      } else {
+        card.className = kind === "error" ? "chat-error" : kind === "final" ? "chat-final" : "chat-bubble";
+        const heading = document.createElement("strong");
+        heading.textContent = kind === "final" ? "最终交付回执" : kind === "error" ? "执行异常" : "工蜂";
+        card.appendChild(heading);
+        content.textContent = body || title || "";
+      }
+      card.appendChild(content);
+      chat.appendChild(card);
+    }
+
+    function followTail() {
+      if (autoScroll.checked) scrollWrap.scrollTop = scrollWrap.scrollHeight;
+    }
+
+    function setMode(showRaw) {
+      chat.hidden = showRaw;
+      raw.hidden = !showRaw;
+      chatBtn.setAttribute("aria-pressed", String(!showRaw));
+      rawBtn.setAttribute("aria-pressed", String(showRaw));
+      followTail();
+    }
+
+    async function readTranscript() {
+      const seq = ++requestSeq;
+      pollTimer = null;
+      try {
+        // Drain truncated pages even for historical tasks. Only live tails use a timer.
+        while (true) {
+          const offset = current.offset;
+          const data = await callServerTool("app_manage_task_or_lock", {
+            action: "get_task_transcript", target_id: current.id, offset, max_bytes: 65536
+          });
+          if (seq !== requestSeq) return;
+          if (!data?.ok || data.task_id !== current.id || !data.task) {
+            throw new Error(data?.error || data?.operation?.error || "任务进展不可用");
+          }
+          current.status = data.status;
+          renderHeader(data);
+          if (!Number.isSafeInteger(data.next_offset) || data.next_offset < offset ||
+              (data.truncated && data.next_offset === offset)) {
+            throw new Error("日志偏移量异常");
+          }
+          current.offset = data.next_offset;
+          if (data.raw_chunk) raw.appendChild(document.createTextNode(data.raw_chunk));
+          for (const event of data.events || []) appendEvent(event);
+          const running = current.status === "running";
+          if (!running && !data.truncated && data.final_text && !chat.lastElementChild?.classList.contains("chat-final")) {
+            appendEvent({ kind: "final", body: data.final_text });
+          }
+          if (data.raw_chunk || data.events?.length || !running) followTail();
+          if (data.truncated) {
+            hint.textContent = "正在载入日志…";
+            continue;
+          }
+          hint.textContent = running ? (current.offset ? "正在跟踪实时进展" : "等待工蜂输出…")
+            : data.task.error || (chat.childElementCount || current.offset ? "任务已结束" : "该任务暂无日志");
+          break;
+        }
+      } catch (error) {
+        if (seq !== requestSeq) return;
+        hint.textContent = "读取失败：" + error.message;
+        if (!current.status) pill.textContent = "读取失败";
+      }
+      if (current.status === "running") pollTimer = setTimeout(readTranscript, 1500);
+    }
+
+    function syncDashboard() {
+      const task = latestSnapshot.tasks?.find(t => t.task_id === current.id);
+      if (current.status === "running" && task?.status && task.status !== "running") {
+        // Fetch the last page immediately when the dashboard sees completion first.
+        stopPolling();
+        current.status = task.status;
+        updateCancel();
+        void readTranscript();
+      }
+      renderSwitcher();
+    }
+
+    function open(id) {
+      if (!id || current?.id === id) return;
+      stopPolling();
+      current = { id, offset: 0, status: "", cancelling: false };
+      chat.replaceChildren();
+      raw.replaceChildren();
+      title.textContent = id;
+      metaLine.textContent = elapsed.textContent = "";
+      pill.className = "pill";
+      pill.textContent = "读取中";
+      hint.textContent = "正在读取任务进展…";
+      updateCancel();
+      if (!drawer.open) {
+        drawer.hidden = backdrop.hidden = false;
+        drawer.showModal();
+        setMode(false);
+      }
+      scrollWrap.scrollTop = 0;
+      renderSwitcher();
+      void readTranscript();
+    }
+
+    function close() {
+      stopPolling();
+      current = null;
+      drawer.close();
+      drawer.hidden = backdrop.hidden = true;
+      chat.replaceChildren();
+      raw.replaceChildren();
+      switcher.replaceChildren();
+      updateCancel();
+    }
+
+    cancelBtn.addEventListener("click", async () => {
+      if (cancelBtn.disabled || current?.status !== "running" || window.__lanInfo?.client_read_only) return;
+      const task = current;
+      task.cancelling = true;
+      updateCancel();
+      const cancelled = await cancelTask(task.id);
+      if (task !== current) return;
+      task.cancelling = false;
+      if (cancelled && task.status === "running") {
+        stopPolling();
+        task.status = "cancelled";
+        void readTranscript();
+      }
+      updateCancel();
+    });
+    switcher.addEventListener("click", event => open(event.target.closest("[data-task-transcript]")?.dataset.taskTranscript));
+    chatBtn.addEventListener("click", () => setMode(false));
+    rawBtn.addEventListener("click", () => setMode(true));
+    autoScroll.addEventListener("change", followTail);
+    document.getElementById("transcriptCloseBtn").addEventListener("click", close);
+    backdrop.addEventListener("click", close);
+    drawer.addEventListener("cancel", event => {
+      event.preventDefault();
+      close();
+    });
+    return { open, close, syncDashboard, isOpen: () => drawer.open };
+  })();
+
+/* Derived from AFangTeam/TriBody-Agents (MIT License, Copyright (c) 2026 AFangTeam) */
+function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectTask, onOpenTranscript } = {}) {
+  const ctx = canvas && canvas.getContext && canvas.getContext("2d");
+  const bases = { hub: [0, -42, 8], executor: [112, 0, -34], advisor: [-62, 105, 24] };
+  const fallback = { hub: "#5489ff", executor: "#22b898", advisor: "#d78051" };
+  let nodes = [], links = [], events = [], theme = "dark", yaw = -.22, pitch = -.12, zoom = 1;
+  let paused = false, frame = 0, lastFrame = 0, reset = null, width = 0, height = 0;
+  let hits = [], selected = null, observer = null, dragging = null;
+  const oldTouchAction = canvas && canvas.style ? canvas.style.touchAction : "";
+  const now = () => typeof performance !== "undefined" ? performance.now() : Date.now();
+  const escText = value => {
+    const text = String(value == null ? "" : value);
+    if (typeof esc === "function") { try { return esc(text); } catch (_) {} }
+    return text.replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+  };
+  const visible = () => !!canvas && !document.hidden && canvas.offsetParent !== null;
+  const nodeById = id => nodes.find(node => node.id === id);
+  const animating = () => !!reset || (nodes.length > 0 && !paused) || nodes.some(node => node.active || (node.satellites || []).length) || events.some(event => event.active);
+  function wake() {
+    if (!ctx || !visible()) return;
+    if (!frame) frame = requestAnimationFrame(tick);
+  }
+  function project(point) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const x = point[0] * cy + point[2] * sy;
+    const z = -point[0] * sy + point[2] * cy;
+    const y = point[1] * cp - z * sp;
+    const depth = point[1] * sp + z * cp;
+    const scale = Math.min(width, height) / 440 * zoom * 440 / (440 + depth);
+    return { x: width / 2 + x * scale, y: height * .53 - y * scale, z: depth, scale };
+  }
+  function color(node) { return node.color || fallback[node.id] || "#6688aa"; }
+  function baseOf(node) { return bases[node.id] || [0, 0, 0]; }
+  function nodePoint(node) { return project(baseOf(node)); }
+  function drawGrid() {
+    ctx.fillStyle = theme === "light" ? "#f3f7fc" : "#070c17";
+    ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle = theme === "light" ? "rgba(57,105,153,.11)" : "rgba(113,156,212,.12)";
+    for (let row = -3; row <= 3; row++) {
+      ctx.beginPath();
+      for (let col = -4; col <= 4; col++) {
+        const p = project([col * 95, row * 58, 110]);
+        ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+    }
+  }
+  function orbitRing(center, radius, colorValue, alpha) {
+    ctx.beginPath();
+    for (let i = 0; i <= 72; i++) {
+      const a = i / 72 * Math.PI * 2;
+      const p = project([center[0] + Math.cos(a) * radius, center[1] + Math.sin(a) * radius * .72, center[2] + Math.sin(a) * 5]);
+      if (!i) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    }
+    ctx.strokeStyle = colorValue;
+    ctx.globalAlpha = alpha;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  function satellitePoint(node, sat, index, time) {
+    const center = baseOf(node), total = Math.max(1, node.satellites.length);
+    const angle = index / total * Math.PI * 2 + time * .00028;
+    const orbit = 52 + Math.max(0, Number(node.radius) || 1) * 7;
+    return [center[0] + Math.cos(angle) * orbit, center[1] + Math.sin(angle) * orbit * .72,
+      center[2] + Math.sin(angle) * 19];
+  }
+  function arcFor(source, target, offset) {
+    const sourceNode = nodeById(source), targetNode = nodeById(target);
+    if (!sourceNode || !targetNode) return null;
+    const a = nodePoint(sourceNode), b = nodePoint(targetNode);
+    return { a, b, c: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 35 - offset } };
+  }
+  function arcColor(event) {
+    if (event.kind === "receipt" || event.target === "hub") return "#48dda5";
+    if (event.kind === "consult" || event.kind === "gate" || event.target === "advisor") return "#ffb05d";
+    return "#58c9ff";
+  }
+  function drawArc(arc, colorValue, active, time, alpha) {
+    ctx.beginPath();
+    ctx.moveTo(arc.a.x, arc.a.y);
+    ctx.quadraticCurveTo(arc.c.x, arc.c.y, arc.b.x, arc.b.y);
+    ctx.strokeStyle = colorValue;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = active ? 1.6 : 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    if (active) {
+      const t = (time / 1500) % 1;
+      const u = 1 - t;
+      const x = u * u * arc.a.x + 2 * u * t * arc.c.x + t * t * arc.b.x;
+      const y = u * u * arc.a.y + 2 * u * t * arc.c.y + t * t * arc.b.y;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+      ctx.fillStyle = colorValue;
+      ctx.shadowColor = colorValue;
+      ctx.shadowBlur = 11;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+  }
+  function drawLinks(time) {
+    links.forEach(link => {
+      const arc = arcFor(link.source, link.target, 0);
+      if (arc) drawArc(arc, arcColor(link), !!link.active, time, link.active ? .28 : .14);
+    });
+    events.forEach((event, index) => {
+      const arc = arcFor(event.source, event.target, index * 7);
+      if (arc) drawArc(arc, arcColor(event), !!event.active, time + index * 183, event.active ? .62 : .2);
+    });
+  }
+  function drawPlanet(node, point, radius, time) {
+    const colorValue = color(node), accent = node.accent || colorValue;
+    if (node.active) {
+      for (let i = 0; i < 2; i++) {
+        const phase = (time / 1700 + i * .5) % 1;
+        ctx.beginPath();
+        ctx.ellipse(point.x, point.y, radius * (1.35 + phase), radius * (.7 + phase), -.16, 0, Math.PI * 2);
+        ctx.strokeStyle = colorValue;
+        ctx.globalAlpha = (1 - phase) * .42;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+    const gradient = ctx.createRadialGradient(point.x - radius * .34, point.y - radius * .42, radius * .05,
+      point.x, point.y, radius * 1.12);
+    gradient.addColorStop(0, accent);
+    gradient.addColorStop(.3, colorValue);
+    gradient.addColorStop(1, theme === "light" ? "#29415d" : "#101b2b");
+    ctx.fillStyle = gradient;
+    ctx.shadowColor = colorValue;
+    ctx.shadowBlur = 22;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, radius * .98, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.strokeStyle = theme === "light" ? "rgba(255,255,255,.52)" : "rgba(218,237,255,.32)";
+    ctx.lineWidth = .75;
+    for (let lat = -2; lat <= 2; lat++) {
+      ctx.beginPath();
+      ctx.ellipse(point.x, point.y, radius * Math.sqrt(1 - lat * lat * .09), radius * .25,
+        0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    for (let lon = -2; lon <= 2; lon++) {
+      ctx.beginPath();
+      ctx.ellipse(point.x, point.y, radius * (.17 + Math.abs(lon) * .08), radius,
+        0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.beginPath();
+    ctx.ellipse(point.x - radius * .21, point.y - radius * .36, radius * .23, radius * .1, -.55, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,.38)";
+    ctx.fill();
+  }
+  function draw(time) {
+    if (!ctx || !width || !height) return;
+    ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+    drawGrid();
+    nodes.forEach(node => orbitRing(baseOf(node), 67 + (Number(node.radius) || 1) * 5, color(node), .26));
+    nodes.forEach(node => (node.satellites || []).length && orbitRing(baseOf(node), 52 + (Number(node.radius) || 1) * 7, color(node), .38));
+    drawLinks(time);
+    const objects = [];
+    nodes.forEach(node => {
+      const point = nodePoint(node), radius = Math.max(15, 30 * (Number(node.radius) || 1) * point.scale);
+      objects.push({ type: "planet", node, point, radius, z: point.z });
+      (node.satellites || []).forEach((sat, index) => {
+        const pos = satellitePoint(node, sat, index, time), p = project(pos);
+        objects.push({ type: "sat", node, sat, point: p, radius: Math.max(3, 4.6 * p.scale), z: p.z });
+      });
+    });
+    objects.sort((a, b) => b.z - a.z);
+    hits = [];
+    objects.forEach(item => {
+      const chosen = selected && selected.nodeId === item.node.id && (item.type === "planet"
+        ? !selected.taskId : selected.taskId === (item.sat.task_id || item.sat.id));
+      if (item.type === "planet") {
+        drawPlanet(item.node, item.point, item.radius, time);
+        ctx.font = "600 12px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = theme === "light" ? "#26364a" : "#e5eef9";
+        ctx.fillText(item.node.role_zh || item.node.name || item.node.id, item.point.x, item.point.y + item.radius + 17);
+        hits.push({ ...item, hitRadius: item.radius + 8 });
+      } else {
+        ctx.beginPath();
+        ctx.arc(item.point.x, item.point.y, item.radius, 0, Math.PI * 2);
+        ctx.fillStyle = item.node.accent || color(item.node);
+        ctx.shadowColor = color(item.node);
+        ctx.shadowBlur = 13;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        hits.push({ ...item, hitRadius: Math.max(9, item.radius + 4) });
+      }
+      if (chosen) {
+        ctx.beginPath();
+        ctx.arc(item.point.x, item.point.y, item.radius + 5, 0, Math.PI * 2);
+        ctx.strokeStyle = item.node.accent || color(item.node);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    });
+  }
+  function stepReset(time) {
+    if (!reset) return;
+    const t = Math.min(1, (time - reset.start) / 520), eased = 1 - Math.pow(1 - t, 3);
+    yaw = reset.yaw + (reset.fromYaw - reset.yaw) * (1 - eased);
+    pitch = reset.pitch + (reset.fromPitch - reset.pitch) * (1 - eased);
+    zoom = reset.zoom + (reset.fromZoom - reset.zoom) * (1 - eased);
+    if (t >= 1) reset = null;
+  }
+  function tick(time) {
+    frame = 0;
+    if (!visible()) return;
+    const delta = lastFrame ? Math.min(50, time - lastFrame) : 16;
+    lastFrame = time;
+    stepReset(time);
+    if (!paused && !reset) yaw += delta * .00012;
+    draw(time);
+    if (animating()) frame = requestAnimationFrame(tick);
+    else lastFrame = 0;
+  }
+  function resize() {
+    if (!canvas || !ctx) return;
+    const rect = canvas.getBoundingClientRect();
+    width = rect.width;
+    height = rect.height;
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    if (visible()) { draw(now()); wake(); }
+  }
+  function syncPause() {
+    if (!pauseBtn) return;
+    pauseBtn.setAttribute("aria-pressed", String(paused));
+    pauseBtn.setAttribute("aria-label", paused ? "继续星盘旋转" : "暂停星盘旋转");
+    pauseBtn.title = paused ? "继续旋转" : "暂停旋转";
+  }
+  function setPaused(flag) { paused = !!flag; syncPause(); if (visible()) { draw(now()); wake(); } }
+  function resetView() {
+    reset = { start: now(), fromYaw: yaw, fromPitch: pitch, fromZoom: zoom, yaw: -.22, pitch: -.12, zoom: 1 };
+    wake();
+  }
+  function formatTime(seconds) {
+    const value = Math.max(0, Math.floor(Number(seconds) || 0));
+    return value < 60 ? `${value} 秒` : value < 3600 ? `${Math.floor(value / 60)} 分钟` : `${Math.floor(value / 3600)} 小时`;
+  }
+  function renderDetail() {
+    if (!detailEl) return;
+    const node = nodeById(selected?.nodeId);
+    const all = node?.satellites || [];
+    const sats = selected?.taskId ? all.filter(s => (s.task_id || s.id) === selected.taskId) : all;
+    if (!selected || !node || (selected.taskId && !sats.length)) {
+      selected = null;
+      detailEl.innerHTML = "";
+      detailEl.hidden = true;
+      return;
+    }
+    detailEl.hidden = false;
+    const pct = Number.isFinite(node.remaining_pct) ? `${Math.round(node.remaining_pct)}%` : "未知";
+    const rows = sats.map(s => `<div class="orbit-task-row">
+      <button type="button" class="orbit-task" data-task-id="${escText(s.task_id || s.id)}">${escText(s.label || s.task_id || s.id)} <small>${escText(s.mode || "运行中")}·${formatTime(s.elapsed_seconds)}</small></button>
+      <button type="button" class="btn-sm" data-orbit-transcript="${escText(s.task_id || s.id)}">看进展</button>
+    </div>`).join("");
+    const title = selected.taskId ? sats[0].label || selected.taskId : node.name || node.role_zh || node.id;
+    detailEl.innerHTML = `<strong>${escText(title)}</strong> <button type="button" data-orbit-close>关闭</button><div>${escText(node.role_zh)} · ${escText(node.provider)} · 剩余额度 ${pct}</div>${rows || "当前没有活跃卫星"}`;
+  }
+  function onPointerDown(event) {
+    dragging = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+    if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+  }
+  function onPointerMove(event) {
+    if (!dragging || dragging.id !== event.pointerId) return;
+    const dx = event.clientX - dragging.x, dy = event.clientY - dragging.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) dragging.moved = true;
+    if (dragging.moved) {
+      yaw += dx * .008;
+      pitch = Math.max(-1.2, Math.min(1.2, pitch + dy * .008));
+      dragging.x = event.clientX; dragging.y = event.clientY;
+      draw(now()); wake();
+    }
+  }
+  function onPointerUp(event) {
+    if (!dragging || dragging.id !== event.pointerId) return;
+    if (!dragging.moved) {
+      const rect = canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top;
+      const hit = hits.findLast(h => Math.hypot(x - h.point.x, y - h.point.y) <= h.hitRadius);
+      selected = hit && { nodeId: hit.node.id, taskId: hit.sat?.task_id || hit.sat?.id };
+      renderDetail();
+      draw(now());
+    }
+    dragging = null;
+  }
+  function onWheel(event) {
+    event.preventDefault();
+    zoom = Math.max(.6, Math.min(2, zoom * Math.exp(-event.deltaY * .001)));
+    draw(now()); wake();
+  }
+  function onVisibility() { if (visible()) { resize(); wake(); } else if (frame) { cancelAnimationFrame(frame); frame = 0; } }
+  function onDetailClick(event) {
+    const tid = event.target.closest("[data-orbit-transcript]")?.dataset.orbitTranscript;
+    if (tid) {
+      onOpenTranscript?.(tid);
+      return;
+    }
+    if (event.target.closest("[data-orbit-close]")) {
+      selected = null;
+      renderDetail();
+      draw(now());
+    }
+    const task = event.target.closest("[data-task-id]");
+    if (task) onSelectTask?.(task.dataset.taskId);
+  }
+  function onPauseClick() { setPaused(!paused); }
+  if (canvas && ctx) {
+    canvas.style.touchAction = "none";
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("dblclick", resetView);
+    if (typeof ResizeObserver !== "undefined") { observer = new ResizeObserver(resize); observer.observe(canvas); }
+    window.addEventListener("resize", resize);
+    document.addEventListener("visibilitychange", onVisibility);
+    resize();
+    wake();
+  }
+  if (pauseBtn) pauseBtn.addEventListener("click", onPauseClick);
+  if (resetBtn) resetBtn.addEventListener("click", resetView);
+  if (detailEl) detailEl.addEventListener("click", onDetailClick);
+  syncPause();
+  return {
+    update(orbitData, nextTheme) {
+      const data = orbitData || {};
+      nodes = Array.isArray(data.nodes) ? data.nodes : [];
+      links = Array.isArray(data.links) ? data.links : [];
+      events = Array.isArray(data.events) ? data.events : [];
+      theme = nextTheme === "light" ? "light" : "dark";
+      renderDetail();
+      if (visible()) { draw(now()); wake(); }
+    },
+    setPaused,
+    resetView,
+    resize,
+    destroy() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (observer) observer.disconnect();
+      window.removeEventListener("resize", resize);
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (canvas) {
+        canvas.removeEventListener("pointerdown", onPointerDown);
+        canvas.removeEventListener("pointermove", onPointerMove);
+        canvas.removeEventListener("pointerup", onPointerUp);
+        canvas.removeEventListener("pointercancel", onPointerUp);
+        canvas.removeEventListener("wheel", onWheel);
+        canvas.removeEventListener("dblclick", resetView);
+        canvas.style.touchAction = oldTouchAction;
+      }
+      if (pauseBtn) pauseBtn.removeEventListener("click", onPauseClick);
+      if (resetBtn) resetBtn.removeEventListener("click", resetView);
+      if (detailEl) detailEl.removeEventListener("click", onDetailClick);
+    }
+  };
+}
+window.SwarmOrbit = { create: createOrbitController };
+
   // ---------------- UI Rendering ----------------
   let lastLedgerSyncKey = "";
+  const orbitCtrl = typeof createOrbitController === "function" ? createOrbitController({
+    canvas: document.getElementById("orbitCanvas"),
+    detailEl: document.getElementById("orbitDetailCard"),
+    pauseBtn: document.getElementById("orbitPauseBtn"),
+    resetBtn: document.getElementById("orbitResetBtn"),
+    onSelectTask: tid => typeof focusTaskCard === "function" && focusTaskCard(tid),
+    onOpenTranscript: tid => taskDrawer.open(tid)
+  }) : null;
+
+  let manualTheme;
+  try { manualTheme = localStorage.getItem("swarm_theme"); } catch (_) {}
+  if (!["light", "dark"].includes(manualTheme)) manualTheme = null;
+
+  function applyTheme(theme, persist = false) {
+    theme = theme === "light" ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F6F8FA" : "#09090B";
+    if (persist) {
+      manualTheme = theme;
+      try { localStorage.setItem("swarm_theme", theme); } catch (_) {}
+    }
+    orbitCtrl?.update(latestSnapshot?.tribody?.orbit, theme);
+  }
+
+  function toggleTheme() {
+    applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
+  }
+  applyTheme(manualTheme || document.documentElement.dataset.theme);
+  document.getElementById("themeToggleBtn").addEventListener("click", toggleTheme);
 
   function renderDashboard(snap, { syncControls = false, syncLedger = false, silent = false } = {}) {
     if (typeof consumeFolderPickFromSnapshot === "function") consumeFolderPickFromSnapshot(snap);
@@ -2454,9 +4255,6 @@
     document.getElementById("connDot").classList.toggle("online", accountReady);
     document.getElementById("connText").textContent = !connected ? "未连接后端"
       : !codexOn ? "纯原生模式" : accountReady ? "已连接" : "待接入账号";
-    const quickBtn = document.getElementById("quickToggleEngineBtn");
-    quickBtn.textContent = codexOn ? "Codex 引擎 · 开启" : "Codex 引擎 · 关闭";
-    quickBtn.setAttribute("aria-pressed", String(codexOn));
     const boundWs = cfg.active_workspace_dir || (snap.project_state && snap.project_state.workspace_dir) || "";
     const ledgerSyncKey = [
       boundWs,
@@ -2489,13 +4287,18 @@
     else if (updateControls || needInitialPanels || wsKeyChanged) renderLedger(snap);
 
     if (updateControls || needInitialPanels) {
-      renderSlots(snap.slots || []);
+      renderSlots(snap.slots || [], snap.agy_status);
       dashboardControlsReady = true;
     } else {
       syncOAuthCards(snap.slots || []);
     }
     renderKpis(sum);
     renderMonitor(snap);
+    if (taskDrawer.isOpen()) taskDrawer.syncDashboard();
+    if (typeof renderTribodyQuotaStrip === "function") renderTribodyQuotaStrip(snap);
+    if (typeof renderAdvisorGatePanel === "function") renderAdvisorGatePanel(snap);
+    if (typeof renderDecisions === "function") renderDecisions(snap);
+    if (orbitCtrl && snap.tribody?.orbit) orbitCtrl.update(snap.tribody.orbit, document.documentElement.dataset.theme || "dark");
     scheduleDashboardPoll();
 
     if (!silent && operation?.error) {
@@ -2503,12 +4306,16 @@
     } else if (!silent && operation?.message) {
       showToast(operation.message);
     }
+    if (document.body.classList.contains("lan-readonly") && typeof applyReadOnlyLanGuards === "function") {
+      applyReadOnlyLanGuards();
+    }
   }
 
   // ---------------- Tab & Sub-tab Switching ----------------
   function switchMainTab(tabId) {
     document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabId));
     document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === tabId));
+    if (tabId === "tab-monitor") requestAnimationFrame(() => orbitCtrl?.resize());
   }
 
   document.querySelectorAll(".tab-btn").forEach(btn => {
@@ -2527,19 +4334,65 @@
   });
 
   // ---------------- Header Actions ----------------
-  document.getElementById("quickToggleEngineBtn").addEventListener("click", async () => {
-    const cur = latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.codex_enabled !== false : true;
-    const next = !cur;
-    const snap = await callServerTool("app_update_settings", { settings: { codex_enabled: next } });
-    renderDashboard(snap, { syncControls: true });
-    showToast(next ? "已开启外部 Codex / API 蜂群引擎" : "已切换为纯 Antigravity 原生蜂群模式");
+  const triPill = document.getElementById("triPillBtn");
+  const triPopover = document.getElementById("triPopover");
+  function setTriPopover(open) {
+    triPopover.hidden = !open;
+    triPill.setAttribute("aria-expanded", String(open));
+  }
+  triPill.addEventListener("click", () => setTriPopover(triPopover.hidden));
+  document.addEventListener("click", event => {
+    if (!triPopover.hidden && !triPopover.contains(event.target) && !triPill.contains(event.target) &&
+        !cmdDialog.contains(event.target)) setTriPopover(false);
+  });
+
+  const orbitCard = document.getElementById("orbitCard");
+  function focusOrbit() {
+    setTriPopover(false);
+    if (document.body.classList.contains("view-widget") && transportMode === "http") {
+      window.open("/orbit", "_blank", "noopener");
+      return;
+    }
+    switchMainTab("tab-monitor");
+    orbitCard.scrollIntoView({ block: "start" });
+  }
+  document.getElementById("triPopoverOrbitBtn").addEventListener("click", focusOrbit);
+  document.getElementById("orbitFullscreenBtn").addEventListener("click", async () => {
+    if (transportMode === "http" && !document.body.classList.contains("view-orbit")) {
+      window.open("/orbit", "_blank", "noopener");
+      return;
+    }
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await orbitCard.requestFullscreen();
+    } catch (_) {
+      focusOrbit();
+      showToast("当前宿主未开放全屏，可在独立浏览器打开预览服务的 /orbit 页面");
+    }
+  });
+
+  document.getElementById("triPopoverRefreshBtn").addEventListener("click", () => document.getElementById("refreshAllBtn").click());
+  document.getElementById("refreshAgyBtn").addEventListener("click", async () => {
+    try {
+      const snap = await callServerTool("app_manage_tribody", { action: "refresh_agy" });
+      if (!snap || snap === latestSnapshot) return;
+      renderDashboard(snap, { syncControls: true });
+    } catch (error) {
+      showToast("⚠️ 刷新 Agy 额度失败：" + error.message);
+    }
   });
 
   document.getElementById("refreshAllBtn").addEventListener("click", async () => {
     showToast("正在刷新全部槽位状态与模型列表...");
-    const snap = await callServerTool("app_refresh_all", {});
-    renderDashboard(snap, { syncControls: true });
-    showToast("全部槽位状态已刷新");
+    try {
+      const readOnly = window.__lanInfo?.client_read_only;
+      const snap = await callServerTool(readOnly ? "app_get_dashboard" : "app_refresh_all", {});
+      if (!snap || snap === latestSnapshot) return;
+      renderDashboard(snap, { syncControls: true });
+      if (!snap.operation?.error) showToast(readOnly ? "已更新只读面板" : "全部槽位状态已刷新");
+    } catch (error) {
+      showToast("⚠️ 刷新失败：" + error.message);
+    }
   });
 
   // ---------------- Unified Send-to-Gemini Helper ----------------
@@ -2582,6 +4435,147 @@
     }
   });
 
+  const lanDialog = document.getElementById("lanDialog");
+  const lanInfoBody = document.getElementById("lanInfoBody");
+  function renderLanInfo() {
+    const info = window.__lanInfo;
+    lanInfoBody.replaceChildren();
+    const status = document.createElement("p");
+    if (info) status.textContent = info.client_read_only ? "当前设备为局域网只读模式" : "当前设备可执行写操作";
+    else if (transportMode !== "http") status.textContent = "在独立浏览器打开 HTTP 预览后可查看副屏地址。";
+    else status.textContent = info === null ? "无法读取局域网地址" : "正在读取局域网地址…";
+    lanInfoBody.append(status);
+
+    function addAddress(label, address) {
+      let url;
+      try { url = new URL(address); } catch (_) { return; }
+      if (!["http:", "https:"].includes(url.protocol)) return;
+      const heading = document.createElement("strong");
+      heading.textContent = label;
+      lanInfoBody.append(heading);
+      for (const [title, path] of [["控制台", "/"], ["独立星盘", "/orbit"], ["监工小窗", "/widget"]]) {
+        const row = document.createElement("p");
+        const link = document.createElement("a");
+        link.href = new URL(path, url).href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = title + " · " + link.href;
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "btn-sm";
+        copy.textContent = "复制";
+        copy.addEventListener("click", async () => {
+          copy.textContent = (await copyText(link.href)) ? "已复制" : "请手动复制链接";
+        });
+        row.append(link, " ", copy);
+        lanInfoBody.append(row);
+      }
+    }
+    if (info?.local_url) addAddress("本机地址", info.local_url);
+    for (const url of info?.lan_urls || []) addAddress("局域网地址", url);
+    const hint = document.createElement("p");
+    hint.textContent = "启用局域网只读副屏：python install.py --preview --lan --read-only-lan";
+    lanInfoBody.append(hint);
+  }
+
+  function openLanDialog() {
+    renderLanInfo();
+    lanDialog.showModal();
+  }
+  document.getElementById("lanHintBtn").addEventListener("click", openLanDialog);
+
+  const cmdDialog = document.getElementById("cmdPaletteDialog");
+  const cmdInput = document.getElementById("cmdSearchInput");
+  const cmdList = document.getElementById("cmdList");
+  const commands = [
+    ["账号与接入", () => switchMainTab("tab-pool"), false, ".view-orbit, .view-widget"],
+    ["调度策略", () => switchMainTab("tab-strategy"), false, ".view-orbit, .view-widget"],
+    ["账本与监控", () => switchMainTab("tab-monitor")],
+    ["刷新全部", () => document.getElementById("refreshAllBtn").click()],
+    ["刷新 Agy 额度", () => document.getElementById("refreshAgyBtn").click(), true, ".view-widget"],
+    ["开关三体速览浮层", () => setTriPopover(triPopover.hidden), false, ".view-orbit"],
+    ["切换深色 / 浅色主题", toggleTheme],
+    ["定位 3D 星盘", focusOrbit],
+    ["新建待拍板", () => document.getElementById("newDecisionBtn").click(), true, ".view-orbit, .view-widget"],
+    ["打开副屏 / LAN 信息", openLanDialog]
+  ];
+  let selectedCommand = 0;
+  function highlightCommand(index) {
+    const buttons = cmdList.querySelectorAll("button");
+    if (!buttons.length) return;
+    selectedCommand = (index + buttons.length) % buttons.length;
+    buttons.forEach((button, i) => button.classList.toggle("active", i === selectedCommand));
+    const active = buttons[selectedCommand];
+    cmdInput.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  }
+
+  function filterCommands() {
+    cmdList.replaceChildren();
+    cmdInput.removeAttribute("aria-activedescendant");
+    const query = cmdInput.value.trim().toLowerCase();
+    for (const [label, run, writes, hiddenViews] of commands) {
+      if (hiddenViews && document.body.matches(hiddenViews)) continue;
+      if (!label.toLowerCase().includes(query) || (writes && window.__lanInfo?.client_read_only)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "cmd-option-" + cmdList.childElementCount;
+      button.setAttribute("role", "option");
+      button.tabIndex = -1;
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        cmdDialog.close();
+        run();
+      });
+      cmdList.append(button);
+    }
+    if (cmdList.childElementCount) highlightCommand(0);
+    else cmdList.textContent = "无匹配指令";
+  }
+
+  cmdList.setAttribute("role", "listbox");
+  cmdInput.setAttribute("role", "combobox");
+  cmdInput.setAttribute("aria-controls", "cmdList");
+  cmdInput.setAttribute("aria-expanded", "true");
+  function openCommands() {
+    if (document.querySelector("dialog[open]") && !cmdDialog.open) return;
+    if (!cmdDialog.open) cmdDialog.showModal();
+    cmdInput.value = "";
+    filterCommands();
+    cmdInput.focus();
+  }
+  document.getElementById("cmdPaletteBtn").addEventListener("click", openCommands);
+  cmdInput.addEventListener("input", filterCommands);
+  cmdInput.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      highlightCommand(selectedCommand + (event.key === "ArrowUp" ? -1 : 1));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      cmdList.children[selectedCommand]?.click();
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      openCommands();
+    } else if (event.key === "Escape") {
+      if (taskDrawer.isOpen()) {
+        event.preventDefault();
+        taskDrawer.close();
+        return;
+      }
+      setTriPopover(false);
+    } else if (event.key.toLowerCase() === "m" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !document.activeElement?.matches(formControls) && !document.activeElement?.isContentEditable &&
+        !document.querySelector("dialog[open]")) {
+      setTriPopover(triPopover.hidden);
+    }
+  });
+
+  if (document.body.classList.contains("view-orbit")) switchMainTab("tab-monitor");
   initTransport();
 
 })();

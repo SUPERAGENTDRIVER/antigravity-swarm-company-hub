@@ -1,5 +1,34 @@
   // ---------------- UI Rendering ----------------
   let lastLedgerSyncKey = "";
+  const orbitCtrl = typeof createOrbitController === "function" ? createOrbitController({
+    canvas: document.getElementById("orbitCanvas"),
+    detailEl: document.getElementById("orbitDetailCard"),
+    pauseBtn: document.getElementById("orbitPauseBtn"),
+    resetBtn: document.getElementById("orbitResetBtn"),
+    onSelectTask: tid => typeof focusTaskCard === "function" && focusTaskCard(tid),
+    onOpenTranscript: tid => taskDrawer.open(tid)
+  }) : null;
+
+  let manualTheme;
+  try { manualTheme = localStorage.getItem("swarm_theme"); } catch (_) {}
+  if (!["light", "dark"].includes(manualTheme)) manualTheme = null;
+
+  function applyTheme(theme, persist = false) {
+    theme = theme === "light" ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F6F8FA" : "#09090B";
+    if (persist) {
+      manualTheme = theme;
+      try { localStorage.setItem("swarm_theme", theme); } catch (_) {}
+    }
+    orbitCtrl?.update(latestSnapshot?.tribody?.orbit, theme);
+  }
+
+  function toggleTheme() {
+    applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
+  }
+  applyTheme(manualTheme || document.documentElement.dataset.theme);
+  document.getElementById("themeToggleBtn").addEventListener("click", toggleTheme);
 
   function renderDashboard(snap, { syncControls = false, syncLedger = false, silent = false } = {}) {
     if (typeof consumeFolderPickFromSnapshot === "function") consumeFolderPickFromSnapshot(snap);
@@ -27,9 +56,6 @@
     document.getElementById("connDot").classList.toggle("online", accountReady);
     document.getElementById("connText").textContent = !connected ? "未连接后端"
       : !codexOn ? "纯原生模式" : accountReady ? "已连接" : "待接入账号";
-    const quickBtn = document.getElementById("quickToggleEngineBtn");
-    quickBtn.textContent = codexOn ? "Codex 引擎 · 开启" : "Codex 引擎 · 关闭";
-    quickBtn.setAttribute("aria-pressed", String(codexOn));
     const boundWs = cfg.active_workspace_dir || (snap.project_state && snap.project_state.workspace_dir) || "";
     const ledgerSyncKey = [
       boundWs,
@@ -62,13 +88,18 @@
     else if (updateControls || needInitialPanels || wsKeyChanged) renderLedger(snap);
 
     if (updateControls || needInitialPanels) {
-      renderSlots(snap.slots || []);
+      renderSlots(snap.slots || [], snap.agy_status);
       dashboardControlsReady = true;
     } else {
       syncOAuthCards(snap.slots || []);
     }
     renderKpis(sum);
     renderMonitor(snap);
+    if (taskDrawer.isOpen()) taskDrawer.syncDashboard();
+    if (typeof renderTribodyQuotaStrip === "function") renderTribodyQuotaStrip(snap);
+    if (typeof renderAdvisorGatePanel === "function") renderAdvisorGatePanel(snap);
+    if (typeof renderDecisions === "function") renderDecisions(snap);
+    if (orbitCtrl && snap.tribody?.orbit) orbitCtrl.update(snap.tribody.orbit, document.documentElement.dataset.theme || "dark");
     scheduleDashboardPoll();
 
     if (!silent && operation?.error) {
@@ -76,12 +107,16 @@
     } else if (!silent && operation?.message) {
       showToast(operation.message);
     }
+    if (document.body.classList.contains("lan-readonly") && typeof applyReadOnlyLanGuards === "function") {
+      applyReadOnlyLanGuards();
+    }
   }
 
   // ---------------- Tab & Sub-tab Switching ----------------
   function switchMainTab(tabId) {
     document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabId));
     document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === tabId));
+    if (tabId === "tab-monitor") requestAnimationFrame(() => orbitCtrl?.resize());
   }
 
   document.querySelectorAll(".tab-btn").forEach(btn => {
@@ -100,19 +135,65 @@
   });
 
   // ---------------- Header Actions ----------------
-  document.getElementById("quickToggleEngineBtn").addEventListener("click", async () => {
-    const cur = latestSnapshot && latestSnapshot.settings ? latestSnapshot.settings.codex_enabled !== false : true;
-    const next = !cur;
-    const snap = await callServerTool("app_update_settings", { settings: { codex_enabled: next } });
-    renderDashboard(snap, { syncControls: true });
-    showToast(next ? "已开启外部 Codex / API 蜂群引擎" : "已切换为纯 Antigravity 原生蜂群模式");
+  const triPill = document.getElementById("triPillBtn");
+  const triPopover = document.getElementById("triPopover");
+  function setTriPopover(open) {
+    triPopover.hidden = !open;
+    triPill.setAttribute("aria-expanded", String(open));
+  }
+  triPill.addEventListener("click", () => setTriPopover(triPopover.hidden));
+  document.addEventListener("click", event => {
+    if (!triPopover.hidden && !triPopover.contains(event.target) && !triPill.contains(event.target) &&
+        !cmdDialog.contains(event.target)) setTriPopover(false);
+  });
+
+  const orbitCard = document.getElementById("orbitCard");
+  function focusOrbit() {
+    setTriPopover(false);
+    if (document.body.classList.contains("view-widget") && transportMode === "http") {
+      window.open("/orbit", "_blank", "noopener");
+      return;
+    }
+    switchMainTab("tab-monitor");
+    orbitCard.scrollIntoView({ block: "start" });
+  }
+  document.getElementById("triPopoverOrbitBtn").addEventListener("click", focusOrbit);
+  document.getElementById("orbitFullscreenBtn").addEventListener("click", async () => {
+    if (transportMode === "http" && !document.body.classList.contains("view-orbit")) {
+      window.open("/orbit", "_blank", "noopener");
+      return;
+    }
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await orbitCard.requestFullscreen();
+    } catch (_) {
+      focusOrbit();
+      showToast("当前宿主未开放全屏，可在独立浏览器打开预览服务的 /orbit 页面");
+    }
+  });
+
+  document.getElementById("triPopoverRefreshBtn").addEventListener("click", () => document.getElementById("refreshAllBtn").click());
+  document.getElementById("refreshAgyBtn").addEventListener("click", async () => {
+    try {
+      const snap = await callServerTool("app_manage_tribody", { action: "refresh_agy" });
+      if (!snap || snap === latestSnapshot) return;
+      renderDashboard(snap, { syncControls: true });
+    } catch (error) {
+      showToast("⚠️ 刷新 Agy 额度失败：" + error.message);
+    }
   });
 
   document.getElementById("refreshAllBtn").addEventListener("click", async () => {
     showToast("正在刷新全部槽位状态与模型列表...");
-    const snap = await callServerTool("app_refresh_all", {});
-    renderDashboard(snap, { syncControls: true });
-    showToast("全部槽位状态已刷新");
+    try {
+      const readOnly = window.__lanInfo?.client_read_only;
+      const snap = await callServerTool(readOnly ? "app_get_dashboard" : "app_refresh_all", {});
+      if (!snap || snap === latestSnapshot) return;
+      renderDashboard(snap, { syncControls: true });
+      if (!snap.operation?.error) showToast(readOnly ? "已更新只读面板" : "全部槽位状态已刷新");
+    } catch (error) {
+      showToast("⚠️ 刷新失败：" + error.message);
+    }
   });
 
   // ---------------- Unified Send-to-Gemini Helper ----------------
@@ -155,4 +236,145 @@
     }
   });
 
+  const lanDialog = document.getElementById("lanDialog");
+  const lanInfoBody = document.getElementById("lanInfoBody");
+  function renderLanInfo() {
+    const info = window.__lanInfo;
+    lanInfoBody.replaceChildren();
+    const status = document.createElement("p");
+    if (info) status.textContent = info.client_read_only ? "当前设备为局域网只读模式" : "当前设备可执行写操作";
+    else if (transportMode !== "http") status.textContent = "在独立浏览器打开 HTTP 预览后可查看副屏地址。";
+    else status.textContent = info === null ? "无法读取局域网地址" : "正在读取局域网地址…";
+    lanInfoBody.append(status);
+
+    function addAddress(label, address) {
+      let url;
+      try { url = new URL(address); } catch (_) { return; }
+      if (!["http:", "https:"].includes(url.protocol)) return;
+      const heading = document.createElement("strong");
+      heading.textContent = label;
+      lanInfoBody.append(heading);
+      for (const [title, path] of [["控制台", "/"], ["独立星盘", "/orbit"], ["监工小窗", "/widget"]]) {
+        const row = document.createElement("p");
+        const link = document.createElement("a");
+        link.href = new URL(path, url).href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = title + " · " + link.href;
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "btn-sm";
+        copy.textContent = "复制";
+        copy.addEventListener("click", async () => {
+          copy.textContent = (await copyText(link.href)) ? "已复制" : "请手动复制链接";
+        });
+        row.append(link, " ", copy);
+        lanInfoBody.append(row);
+      }
+    }
+    if (info?.local_url) addAddress("本机地址", info.local_url);
+    for (const url of info?.lan_urls || []) addAddress("局域网地址", url);
+    const hint = document.createElement("p");
+    hint.textContent = "启用局域网只读副屏：python install.py --preview --lan --read-only-lan";
+    lanInfoBody.append(hint);
+  }
+
+  function openLanDialog() {
+    renderLanInfo();
+    lanDialog.showModal();
+  }
+  document.getElementById("lanHintBtn").addEventListener("click", openLanDialog);
+
+  const cmdDialog = document.getElementById("cmdPaletteDialog");
+  const cmdInput = document.getElementById("cmdSearchInput");
+  const cmdList = document.getElementById("cmdList");
+  const commands = [
+    ["账号与接入", () => switchMainTab("tab-pool"), false, ".view-orbit, .view-widget"],
+    ["调度策略", () => switchMainTab("tab-strategy"), false, ".view-orbit, .view-widget"],
+    ["账本与监控", () => switchMainTab("tab-monitor")],
+    ["刷新全部", () => document.getElementById("refreshAllBtn").click()],
+    ["刷新 Agy 额度", () => document.getElementById("refreshAgyBtn").click(), true, ".view-widget"],
+    ["开关三体速览浮层", () => setTriPopover(triPopover.hidden), false, ".view-orbit"],
+    ["切换深色 / 浅色主题", toggleTheme],
+    ["定位 3D 星盘", focusOrbit],
+    ["新建待拍板", () => document.getElementById("newDecisionBtn").click(), true, ".view-orbit, .view-widget"],
+    ["打开副屏 / LAN 信息", openLanDialog]
+  ];
+  let selectedCommand = 0;
+  function highlightCommand(index) {
+    const buttons = cmdList.querySelectorAll("button");
+    if (!buttons.length) return;
+    selectedCommand = (index + buttons.length) % buttons.length;
+    buttons.forEach((button, i) => button.classList.toggle("active", i === selectedCommand));
+    const active = buttons[selectedCommand];
+    cmdInput.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  }
+
+  function filterCommands() {
+    cmdList.replaceChildren();
+    cmdInput.removeAttribute("aria-activedescendant");
+    const query = cmdInput.value.trim().toLowerCase();
+    for (const [label, run, writes, hiddenViews] of commands) {
+      if (hiddenViews && document.body.matches(hiddenViews)) continue;
+      if (!label.toLowerCase().includes(query) || (writes && window.__lanInfo?.client_read_only)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "cmd-option-" + cmdList.childElementCount;
+      button.setAttribute("role", "option");
+      button.tabIndex = -1;
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        cmdDialog.close();
+        run();
+      });
+      cmdList.append(button);
+    }
+    if (cmdList.childElementCount) highlightCommand(0);
+    else cmdList.textContent = "无匹配指令";
+  }
+
+  cmdList.setAttribute("role", "listbox");
+  cmdInput.setAttribute("role", "combobox");
+  cmdInput.setAttribute("aria-controls", "cmdList");
+  cmdInput.setAttribute("aria-expanded", "true");
+  function openCommands() {
+    if (document.querySelector("dialog[open]") && !cmdDialog.open) return;
+    if (!cmdDialog.open) cmdDialog.showModal();
+    cmdInput.value = "";
+    filterCommands();
+    cmdInput.focus();
+  }
+  document.getElementById("cmdPaletteBtn").addEventListener("click", openCommands);
+  cmdInput.addEventListener("input", filterCommands);
+  cmdInput.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      highlightCommand(selectedCommand + (event.key === "ArrowUp" ? -1 : 1));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      cmdList.children[selectedCommand]?.click();
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      openCommands();
+    } else if (event.key === "Escape") {
+      if (taskDrawer.isOpen()) {
+        event.preventDefault();
+        taskDrawer.close();
+        return;
+      }
+      setTriPopover(false);
+    } else if (event.key.toLowerCase() === "m" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !document.activeElement?.matches(formControls) && !document.activeElement?.isContentEditable &&
+        !document.querySelector("dialog[open]")) {
+      setTriPopover(triPopover.hidden);
+    }
+  });
+
+  if (document.body.classList.contains("view-orbit")) switchMainTab("tab-monitor");
   initTransport();

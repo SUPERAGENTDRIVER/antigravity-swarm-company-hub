@@ -5,7 +5,6 @@ import os
 import stat
 import time
 from datetime import datetime
-from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
@@ -18,20 +17,22 @@ def _read_plugin_version() -> str:
     try:
         manifest = json.loads((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return "1.4.0"
+        return "0.0.0"
 
     version = manifest.get("version") if isinstance(manifest, dict) else None
-    return version if isinstance(version, str) else "1.4.0"
+    return version if isinstance(version, str) else "0.0.0"
 
 
 def _latest_code_mtime() -> float:
     server_dir = PLUGIN_ROOT / "server"
+    if not server_dir.is_dir():
+        return 0.0
     python_files = (
         path for path in server_dir.rglob("*.py")
         if "__pycache__" not in path.relative_to(server_dir).parts
     )
     latest_mtime = 0.0
-    for path in chain(python_files, (PLUGIN_ROOT / "ui" / "console.html",)):
+    for path in python_files:
         try:
             file_stat = path.stat()
         except OSError:
@@ -39,6 +40,15 @@ def _latest_code_mtime() -> float:
         if stat.S_ISREG(file_stat.st_mode):
             latest_mtime = max(latest_mtime, file_stat.st_mtime)
     return latest_mtime
+
+
+def _ui_bundle_mtime() -> float:
+    bundle = PLUGIN_ROOT / "ui" / "console.html"
+    try:
+        file_stat = bundle.stat()
+    except OSError:
+        return 0.0
+    return float(file_stat.st_mtime) if stat.S_ISREG(file_stat.st_mode) else 0.0
 
 
 PLUGIN_VERSION: str = _read_plugin_version()
@@ -67,6 +77,7 @@ def get_server_runtime_meta(force_refresh: bool = False) -> Dict[str, Any]:
         cached = (now, _latest_code_mtime())
         _code_mtime_cache = cached
     latest_code_mtime = cached[1]
+    stale_backend = bool(latest_code_mtime > BOOT_CODE_MTIME + 0.5)
 
     return {
         "version": PLUGIN_VERSION,
@@ -74,7 +85,9 @@ def get_server_runtime_meta(force_refresh: bool = False) -> Dict[str, Any]:
         "boot_time_str": datetime.fromtimestamp(SERVER_BOOT_TS).strftime("%H:%M:%S"),
         "boot_code_mtime": BOOT_CODE_MTIME,
         "latest_code_mtime": latest_code_mtime,
-        "stale_process": bool(latest_code_mtime > BOOT_CODE_MTIME + 0.5),
+        "stale_process": stale_backend,
+        "stale_backend": stale_backend,
+        "ui_mtime": _ui_bundle_mtime(),
     }
 
 

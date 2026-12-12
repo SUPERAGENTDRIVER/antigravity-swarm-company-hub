@@ -16,7 +16,60 @@
     --red: #EF4444;
     --red-text: #F87171;
     --blue-text: #93C5FD;
+    --hub: #3B82F6;
+    --executor: #10B981;
+    --advisor: #D97757;
+    --control-hover: #1D1D21;
+    --primary-ink: #09090B;
+    --green-bg: #102018;
+    --green-border: #1D3929;
+    --green-text: #86EFAC;
+    --amber-bg: #241B10;
+    --amber-border: #4D3515;
+    --amber-text: #FCD34D;
+    --red-bg: #251419;
+    --red-border: #5B292F;
+    --blue-bg: #131D2E;
+    --blue-border: #264373;
+    --orbit-surface: #0B1019;
+    --orbit-grid: #94A3B816;
+    --overlay-shadow: 0 12px 40px #0006;
     --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Consolas, monospace;
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg-root: #F6F8FA;
+    --bg-panel: #FFFFFF;
+    --bg-card: #FAFAFB;
+    --bg-sub: #F4F5F7;
+    --border: #D4D4D8;
+    --border-hover: #93939D;
+    --text-main: #111827;
+    --text-sec: #52525B;
+    --text-dim: #60616B;
+    --blue: #1D4ED8;
+    --blue-hover: #1E40AF;
+    --green: #15803D;
+    --amber: #92400E;
+    --red: #B91C1C;
+    --control-hover: #EDEFF3;
+    --primary-ink: #FFFFFF;
+    --green-bg: #EBF8EF;
+    --green-border: #B1D7BD;
+    --green-text: #166534;
+    --amber-bg: #FFF6DE;
+    --amber-border: #E4CE93;
+    --amber-text: #794309;
+    --red-bg: #FFF0EF;
+    --red-border: #E8BDBA;
+    --red-text: #9F2520;
+    --blue-bg: #EDF4FF;
+    --blue-border: #BDD1F3;
+    --blue-text: #214D99;
+    --orbit-surface: #F1F5F9;
+    --orbit-grid: #47556926;
+    --overlay-shadow: 0 12px 40px #17243822;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -59,10 +112,10 @@
     color: var(--text-sec);
     background: var(--bg-card);
   }
-  .pill-green { background: #102018; border-color: #1D3929; color: #86EFAC; }
-  .pill-amber { background: #241B10; border-color: #3A2914; color: var(--amber); }
-  .pill-red { background: #251419; border-color: #43232A; color: var(--red-text); }
-  .pill-blue { background: #131D2E; border-color: #223450; color: var(--blue-text); }
+  .pill-green { background: var(--green-bg); border-color: var(--green-border); color: var(--green-text); }
+  .pill-amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber-text); }
+  .pill-red { background: var(--red-bg); border-color: var(--red-border); color: var(--red-text); }
+  .pill-blue { background: var(--blue-bg); border-color: var(--blue-border); color: var(--blue-text); }
 
   .status-dot {
     flex: 0 0 auto;
@@ -91,16 +144,16 @@
     cursor: pointer;
     transition: background .15s, border-color .15s, color .15s;
   }
-  button:hover { background: #1D1D21; border-color: var(--border-hover); }
+  button:hover { background: var(--control-hover); border-color: var(--border-hover); }
   button:disabled { opacity: .5; cursor: not-allowed; }
-  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  :is(button, input, select, textarea, canvas, a):focus-visible {
     outline: 2px solid var(--blue);
     outline-offset: 2px;
   }
-  .btn-primary { background: var(--blue); border-color: var(--blue); color: #09090B; font-weight: 650; }
+  .btn-primary { background: var(--blue); border-color: var(--blue); color: var(--primary-ink); font-weight: 650; }
   .btn-primary:hover { background: var(--blue-hover); border-color: var(--blue-hover); color: #fff; }
   .btn-danger { color: var(--red-text); }
-  .btn-danger:hover { background: #251419; border-color: #5B292F; }
+  .btn-danger:hover { background: var(--red-bg); border-color: var(--red-border); }
   .btn-sm { min-height: 26px; padding: 3px 8px; font-size: 11px; }
   .live-heading .status-dot {
     width: 8px;
@@ -149,7 +202,7 @@
     transition: transform .15s;
   }
   .chk-item input:checked { background: var(--blue-hover); border-color: var(--blue-hover); }
-  .chk-item input:checked::before { transform: translateX(13px); background: var(--text-main); }
+  .chk-item input:checked::before { transform: translateX(13px); background: #FFF; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
   th { background: var(--bg-sub); color: var(--text-sec); font-size: 11px; }

@@ -18,6 +18,8 @@ JS_FILES = (
     "js/slots_view.js",
     "js/strategy_view.js",
     "js/ledger_monitor.js",
+    "js/task_drawer.js",
+    "js/orbit_view.js",
     "js/main.js",
 )
 CSS_MARKER = "/* {{INLINE_CSS}} */"
