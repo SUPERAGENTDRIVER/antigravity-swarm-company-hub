@@ -17,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 
 PROTECTED_PM_ONLY_FILENAMES = {
@@ -27,6 +27,10 @@ PROTECTED_PM_ONLY_FILENAMES = {
     "gemini.md",
 }
 DELETED_SENTINEL = "__DELETED__"
+
+_Snapshot = Dict[str, Optional[str]]
+_LegacyBaseline = Tuple[bool, _Snapshot, _Snapshot]
+_Baseline = Tuple[bool, _Snapshot, _Snapshot, int]
 
 
 def resolve_workspace_directory(workspace_dir: object) -> Optional[Path]:
@@ -47,10 +51,31 @@ def _norm_rel_path(path_str: str) -> str:
     return cleaned.rstrip("/") if cleaned != "" else "."
 
 
+def _resolved_owned_path(workspace: Path, rel_path: str) -> str:
+    """Resolve the existing prefix strictly, retaining any new path components."""
+    target = workspace / rel_path
+    parent = target
+    while True:
+        try:
+            parent.lstat()
+            break
+        except FileNotFoundError:
+            if parent == workspace:
+                raise
+            parent = parent.parent
+    resolved = parent.resolve(strict=True).relative_to(workspace)
+    return (resolved / target.relative_to(parent)).as_posix()
+
+
+def _comparison_path(path_str: str) -> str:
+    normalized = _norm_rel_path(path_str)
+    return normalized.casefold() if os.name == "nt" else normalized
+
+
 def _paths_overlap(a: str, b: str) -> bool:
     """Return True if relative file/directory paths a and b overlap."""
-    na = _norm_rel_path(a)
-    nb = _norm_rel_path(b)
+    na = _comparison_path(a)
+    nb = _comparison_path(b)
     if na in (".", "*") or nb in (".", "*"):
         return True
     if na == nb:
@@ -61,9 +86,9 @@ def _paths_overlap(a: str, b: str) -> bool:
 
 
 def _is_within_owned(rel_file: str, owned_paths: List[str]) -> bool:
-    nf = _norm_rel_path(rel_file)
+    nf = _comparison_path(rel_file)
     for owned in owned_paths:
-        no = _norm_rel_path(owned)
+        no = _comparison_path(owned)
         if no in (".", "*"):
             return True
         if nf == no or nf.startswith(no + "/"):
@@ -118,13 +143,16 @@ class TerritoryLockManager:
         self._storage_path = storage_path
         self._mutex = threading.RLock()
         self._locks: Dict[str, TerritoryLockRecord] = {}
-        self._load()
+        with self._mutex:
+            self._generation = 0
+            self._load()
 
     def _load(self) -> None:
         if not self._storage_path.exists():
             return
         try:
             raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
+            self._generation = int(raw.get("generation") or 0)
             for lid, item in raw.get("locks", {}).items():
                 if not isinstance(item, dict):
                     continue
@@ -133,11 +161,27 @@ class TerritoryLockManager:
         except Exception:
             self._locks = {}
 
+    def _sync_generation_from_disk(self) -> int:
+        """Merge releases observed by other managers. Caller holds _mutex."""
+        try:
+            raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
+            disk_gen = int(raw.get("generation") or 0)
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            return self._generation
+        self._generation = max(self._generation, disk_gen)
+        return self._generation
+
+    def _save_after_release(self) -> None:
+        self._sync_generation_from_disk()
+        self._generation += 1
+        self._save()
+
     def _save(self) -> None:
         try:
             self._storage_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "updated_at": time.time(),
+                "generation": self._generation,
                 "locks": {k: asdict(v) for k, v in self._locks.items()},
             }
             tmp = self._storage_path.with_suffix(".tmp")
@@ -254,10 +298,13 @@ class TerritoryLockManager:
         self,
         workspace_dir: str,
         state_doc_path: str = "docs/STATE.md",
-    ) -> Tuple[bool, str, Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]]]:
+    ) -> Tuple[bool, str, Optional[_Baseline]]:
         """Capture workspace file baseline once (can be shared across a parallel batch).
         For Git repositories (`.git` exists), NEVER falls back to `os.walk` or an empty `{}` baseline.
         """
+        # A release during the scan must invalidate this snapshot for later reuse.
+        with self._mutex:
+            gen = self._sync_generation_from_disk()
         ws_path = Path(workspace_dir).expanduser().resolve()
         has_git = (ws_path / ".git").exists()
         is_git, baseline = self._scan_workspace_state(ws_path, force_git_only=has_git)
@@ -270,7 +317,7 @@ class TerritoryLockManager:
         if baseline is None:
             baseline = {}
         protected_baselines = self._scan_protected_files(ws_path, state_doc_path)
-        return True, "ok", (is_git, baseline, protected_baselines)
+        return True, "ok", (is_git, baseline, protected_baselines, gen)
 
     def acquire_lock(
         self,
@@ -280,7 +327,7 @@ class TerritoryLockManager:
         workspace_dir: str,
         owned_paths: List[str],
         state_doc_path: str = "docs/STATE.md",
-        shared_baseline: Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]] = None,
+        shared_baseline: Optional[Union[_LegacyBaseline, _Baseline]] = None,
     ) -> Tuple[bool, str, Optional[TerritoryLockRecord]]:
         workspace = resolve_workspace_directory(workspace_dir)
         if workspace is None:
@@ -288,27 +335,46 @@ class TerritoryLockManager:
         if not isinstance(owned_paths, list) or not all(isinstance(p, str) for p in owned_paths):
             return False, "owned_paths 必须为字符串数组", None
         ws_resolved = str(workspace)
-        cleaned_paths = [_norm_rel_path(p) for p in owned_paths if p and p.strip()]
-        if not cleaned_paths:
-            return (
-                False,
-                "必须为工蜂显式指定专属可写文件或目录列表（owned_paths 不能为空），禁止无边界全局撒网写文件。",
-                None,
-            )
-
-        for p in cleaned_paths:
+        cleaned_paths: List[str] = []
+        for raw in owned_paths:
+            raw = raw.strip()
+            if not raw:
+                continue
+            parts = raw.replace("\\", "/").split("/")
+            if (
+                raw.startswith(("/", "\\"))
+                or ":" in raw
+                or Path(raw).is_absolute()
+                or ".." in parts
+                or (os.name == "nt" and any(part != "." and part.endswith((" ", ".")) for part in parts))
+            ):
+                return False, f"领地路径必须是工作区内的安全相对路径: '{raw}'", None
+            p = Path(_norm_rel_path(raw)).as_posix()
             if p in (".", "*"):
                 return (
                     False,
                     "禁止将整个项目根目录（'.' 或 '*'）锁给单个工蜂；请按模块目录或具体文件拆分领地。",
                     None,
                 )
-            if _is_protected_ledger(p, state_doc_path):
+            try:
+                resolved = _resolved_owned_path(workspace, p)
+            except (OSError, RuntimeError, ValueError):
+                return False, f"领地路径无法解析或超出工作区: '{p}'", None
+            if resolved == ".":
+                return False, f"禁止通过别名锁定整个项目根目录: '{p}'", None
+            if _is_protected_ledger(p, state_doc_path) or _is_protected_ledger(resolved, state_doc_path):
                 return (
                     False,
                     f"领地违规：'{p}' 属于总指挥唯一写入的状态账本或全局规则文件，工蜂与 IQC 仅允许只读访问。",
                     None,
                 )
+            cleaned_paths.append(p)
+        if not cleaned_paths:
+            return (
+                False,
+                "必须为工蜂显式指定专属可写文件或目录列表（owned_paths 不能为空），禁止无边界全局撒网写文件。",
+                None,
+            )
 
         with self._mutex:
             for existing in self._locks.values():
@@ -328,15 +394,21 @@ class TerritoryLockManager:
                                 None,
                             )
 
+            if shared_baseline is not None and len(shared_baseline) == 4:
+                if self._sync_generation_from_disk() != shared_baseline[3]:
+                    shared_baseline = None
             if shared_baseline is not None:
-                is_git, base_map, prot_map = shared_baseline
+                is_git, base_map, prot_map = shared_baseline[:3]
                 baseline = dict(base_map)
                 protected_baselines = dict(prot_map)
             else:
                 ok_snap, snap_err, captured = self.capture_workspace_baseline(ws_resolved, state_doc_path)
                 if not ok_snap or captured is None:
                     return False, snap_err, None
-                is_git, baseline, protected_baselines = captured
+                is_git, baseline, protected_baselines, _ = captured
+            # A fresh scan can take time, and legacy tuples carry no generation.
+            if shared_baseline is None or len(shared_baseline) == 3:
+                self._sync_generation_from_disk()
             lock_id = f"lock-{task_id}"
             record = TerritoryLockRecord(
                 lock_id=lock_id,
@@ -367,6 +439,7 @@ class TerritoryLockManager:
                 return {
                     "found": False,
                     "changed_files": [],
+                    "sibling_touched": [],
                     "boundary_violations": [],
                     "ledger_tampered": False,
                     "released": False,
@@ -429,6 +502,7 @@ class TerritoryLockManager:
 
             changed_sorted = sorted(changed)
             reported_changed: List[str] = []
+            sibling_touched: List[str] = []
             violations: List[str] = []
             ledger_tampered = False
 
@@ -440,8 +514,7 @@ class TerritoryLockManager:
                 elif _is_within_owned(rel, record.owned_paths):
                     reported_changed.append(rel)
                 elif sibling_owned and _is_within_owned(rel, sibling_owned):
-                    # Sibling-owned changes are outside this worker's audit result.
-                    continue
+                    sibling_touched.append(rel)
                 else:
                     reported_changed.append(rel)
                     violations.append(rel)
@@ -457,7 +530,7 @@ class TerritoryLockManager:
                         if _is_within_owned(rel, record.owned_paths) and not _is_protected_ledger(rel, record.state_doc_path):
                             other.baseline_snapshots[rel] = after.get(rel)
                 self._locks.pop(lock_id, None)
-                self._save()
+                self._save_after_release()
 
             return {
                 "found": True,
@@ -466,6 +539,7 @@ class TerritoryLockManager:
                 "worker_name": record.worker_name,
                 "owned_paths": record.owned_paths,
                 "changed_files": reported_changed,
+                "sibling_touched": sibling_touched,
                 "boundary_violations": violations,
                 "ledger_tampered": ledger_tampered,
                 "audit_degraded": audit_degraded,
@@ -475,22 +549,20 @@ class TerritoryLockManager:
 
     def force_release(self, lock_id_or_task_id: str) -> bool:
         with self._mutex:
-            if lock_id_or_task_id in self._locks:
-                self._locks.pop(lock_id_or_task_id, None)
-                self._save()
-                return True
-            prefixed = f"lock-{lock_id_or_task_id}"
-            if prefixed in self._locks:
-                self._locks.pop(prefixed, None)
-                self._save()
-                return True
-            return False
+            lock_id = lock_id_or_task_id
+            if lock_id not in self._locks:
+                lock_id = f"lock-{lock_id_or_task_id}"
+            if self._locks.pop(lock_id, None) is None:
+                return False
+            self._save_after_release()
+            return True
 
     def clear_all_locks(self) -> int:
         with self._mutex:
             count = len(self._locks)
-            self._locks.clear()
-            self._save()
+            if count:
+                self._locks.clear()
+                self._save_after_release()
             return count
 
     def list_locks(self) -> List[Dict[str, object]]:

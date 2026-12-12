@@ -55,6 +55,7 @@
         review_reasoning_effort: "auto",
         advisor_slot_id: "",
         advisor_model: "",
+        advisor_max_calls_per_5h: 3,
         auto_advisor_enabled: true,
         must_consult_projects: [],
         use_cli_default_model: true,

@@ -10,12 +10,15 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
+import shutil
+import stat
 import subprocess
 import threading
 import time
 from dataclasses import asdict, fields as dc_fields
 from pathlib import Path
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import validate_known_keys, make_error
 from advisor_gate import AdvisorGateStore
@@ -28,6 +31,11 @@ from pool.proxy_net import ApiSlotMixin
 from pool.task_runner import TaskRunnerMixin
 from pool.telemetry import TelemetryMixin
 from territory_lock import TerritoryLockManager
+
+
+STALE_NATIVE_DELEGATED_SEC = 24 * 3600
+_TASK_LOG_RE = re.compile(r"^(task-[A-Za-z0-9_-]+)\.(?:log|out\.md|stdout\.json|prompt\.md)$")
+_TASK_TMP_RE = re.compile(r"^(task-[A-Za-z0-9_-]+)$")
 
 
 __all__ = [
@@ -65,6 +73,10 @@ class CodexSwarmPool(
         self.logs_root.mkdir(parents=True, exist_ok=True)
 
         self._mutex = threading.RLock()
+        self._last_log_prune_mono = 0.0
+        self._log_retention_days = 14
+        self._log_max_groups = 120
+        self._log_prune_interval_sec = 1800.0
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=32,
             thread_name_prefix="codex-worker",
@@ -99,12 +111,17 @@ class CodexSwarmPool(
             "advisor_slot_id": "",
             "advisor_model": "",
             "auto_advisor_enabled": True,
+            "advisor_max_calls_per_5h": 3,
             "must_consult_projects": [],
         }
 
         self.slots: Dict[str, AccountSlot] = {}
         self.tasks: Dict[str, SwarmTaskItem] = {}
         self._load_state()
+        try:
+            self._prune_task_logs(force=True)
+        except Exception:
+            pass
         self._ensure_builtin_slot()
         # Re-sync API slot config.toml on startup (ensures /v1 normalization applies to existing slots)
         for _s in list(self.slots.values()):
@@ -191,19 +208,145 @@ class CodexSwarmPool(
         except Exception:
             pass
 
+    def _is_active_in_flight(self, task: SwarmTaskItem, now: float) -> bool:
+        if task.status in ("running", "queued"):
+            return True
+        stale_sec = getattr(self, "_stale_native_delegated_sec", STALE_NATIVE_DELEGATED_SEC)
+        return (
+            task.status == "native_delegated"
+            and now - (task.started_at or task.created_at or 0.0) < stale_sec
+        )
+
     def _save_state(self) -> None:
         with self._mutex:
+            now = time.time()
             recent_sorted = sorted(self.tasks.values(), key=lambda t: t.created_at, reverse=True)[:60]
+            retained = {t.task_id: t for t in recent_sorted}
+            retained.update(
+                (t.task_id, t) for t in self.tasks.values() if self._is_active_in_flight(t, now)
+            )
             payload = {
-                "updated_at": time.time(),
+                "updated_at": now,
                 "settings": self.settings,
                 "slots": {k: asdict(v) for k, v in self.slots.items()},
                 "session_slot_map": self._session_slot_map,
-                "recent_tasks": {t.task_id: asdict(t) for t in recent_sorted},
+                "recent_tasks": {tid: asdict(t) for tid, t in retained.items()},
             }
             tmp = self.state_file.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.state_file)
+        try:
+            self._prune_task_logs(force=False)
+        except Exception:
+            pass
+
+    def _prune_task_logs(self, now: Optional[float] = None, force: bool = False) -> int:
+        # Nested _save_state callers can still own the outer RLock here.
+        if self._mutex._is_owned():
+            if (not force and time.monotonic() - self._last_log_prune_mono
+                    < getattr(self, "_log_prune_interval_sec", 1800.0)):
+                return 0
+            if getattr(self, "_log_prune_pending", False):
+                return 0
+
+            def prune_after_unlock() -> None:
+                try:
+                    self._prune_task_logs(now=now, force=force)
+                except Exception:
+                    pass
+                finally:
+                    with self._mutex:
+                        self._log_prune_pending = False
+
+            self._log_prune_pending = True
+            try:
+                threading.Thread(target=prune_after_unlock, daemon=True).start()
+            except Exception:
+                self._log_prune_pending = False
+                raise
+            return 0
+
+        now = time.time() if now is None else now
+        with self._mutex:
+            mono = time.monotonic()
+            if (not force and mono - self._last_log_prune_mono
+                    < getattr(self, "_log_prune_interval_sec", 1800.0)):
+                return 0
+            if getattr(self, "_log_prune_running", False):
+                return 0
+            recent = sorted(self.tasks.values(), key=lambda t: t.created_at, reverse=True)[:60]
+            protected = {t.task_id for t in recent}
+            protected.update(
+                t.task_id for t in self.tasks.values() if self._is_active_in_flight(t, now)
+            )
+            protected.update(lock["task_id"] for lock in self.locks.list_locks())
+            self._last_log_prune_mono = mono
+            self._log_prune_running = True
+
+        groups: Dict[str, List[Tuple[Path, float, bool]]] = {}
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+        def is_plain(info: os.stat_result, directory: bool) -> bool:
+            return (
+                not getattr(info, "st_file_attributes", 0) & reparse_flag
+                and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            )
+
+        def collect(root: Path, pattern: re.Pattern, directory: bool) -> None:
+            try:
+                if not is_plain(root.lstat(), True):
+                    return
+                with os.scandir(root) as entries:
+                    for entry in entries:
+                        match = pattern.fullmatch(entry.name)
+                        if not match or match[1] in protected:
+                            continue
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            info = entry.stat(follow_symlinks=False)
+                            if is_plain(info, directory):
+                                groups.setdefault(match[1], []).append(
+                                    (Path(entry.path), info.st_mtime, directory)
+                                )
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+
+        deleted = 0
+        try:
+            if not is_plain(self.logs_root.lstat(), True):
+                return 0
+            collect(self.logs_root, _TASK_LOG_RE, False)
+            collect(self.logs_root / "_tmp", _TASK_TMP_RE, True)
+            cutoff = now - getattr(self, "_log_retention_days", 14) * 86400
+            ordered = sorted(groups.values(), key=lambda items: max(item[1] for item in items), reverse=True)
+            for rank, items in enumerate(ordered):
+                if (rank < getattr(self, "_log_max_groups", 120)
+                        and max(item[1] for item in items) >= cutoff):
+                    continue
+                for path, _, directory in items:
+                    try:
+                        if (not is_plain(self.logs_root.lstat(), True)
+                                or not is_plain(path.parent.lstat(), True)
+                                or not is_plain(path.lstat(), directory)):
+                            continue
+                        if directory:
+                            shutil.rmtree(path, ignore_errors=True)
+                            if not os.path.lexists(path):
+                                deleted += 1
+                        else:
+                            path.unlink()
+                            deleted += 1
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        finally:
+            with self._mutex:
+                self._log_prune_running = False
+        return deleted
 
     def _ensure_builtin_slot(self) -> None:
         with self._mutex:
@@ -290,6 +433,10 @@ class CodexSwarmPool(
                     not isinstance(value, int) or isinstance(value, bool) or value < 0
                 ):
                     return make_error("INVALID_ARGUMENT", "max_parallel_workers 必须为非负整数")
+                if key == "advisor_max_calls_per_5h" and (
+                    not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 50
+                ):
+                    return make_error("INVALID_ARGUMENT", "advisor_max_calls_per_5h 必须为 1 到 50 之间的整数")
                 if key == "min_reserve_quota_pct":
                     if (not isinstance(value, (int, float)) or isinstance(value, bool)
                             or not 0 <= value <= 100):

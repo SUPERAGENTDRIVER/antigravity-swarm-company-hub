@@ -6,19 +6,14 @@
 
 ## 一、对话框展示卡片规范
 
-每完成一轮模型调用，立即按以下格式输出到当前对话框（把 `task.summary` 原样填入，不篡改原意）：
+每完成一轮模型调用，立即按以下格式输出到当前对话框（**只直接展开【核心立场】4～6 句与动态进度，不再把几百行详细方案复述进 `<details>`，直接附 `.out.md` 本地文件链接**；短回复 ≤250 字如 Claude 精炼裁决直接全部展开）：
 
 ```markdown
 ---
 ### 🟢 ChatGPT / Codex · Round N（本轮角色，如：初始方案 / 反驳修正 / 分层收敛）
-> 【核心立场/评价原文直接展开展示在这里，保留模型原始语气与关键判断】
+> 【核心立场原文（4～6 句）直接展开展示在这里，保留模型原始语气与关键判断】
 
-<details>
-<summary>展开完整方案 / 详细论证原文</summary>
-
-（此处原样粘贴模型输出的详细设计部分；若本轮回复 ≤250 字，无需折叠直接全部展开）
-
-</details>
+📄 完整详细方案原文：[task-xxxxxxxx.out.md](file:///C:/.../task_logs/task-xxxxxxxx.out.md)
 
 > 📊 **动态进度**：`Round N` ｜ 未闭环分歧：`X` 项（简列核心分歧）｜ 预计还需：约 `Y` 轮（预计还需 Claude `Z` 次；若有新大坑或新要求会实时重估）
 ```
@@ -32,9 +27,9 @@
 
 ## 二、发给 GPT（Codex `mode="research"`）的 Prompt 模板
 
-> 注：对 GPT 一律采用 `dispatch_swarm_tasks(mode="research", wait=false, ...)` + 后台 `wait_tasks.py --any` 异步等待，完成后通过 `get_swarm_task_status` 或直读 `<task_id>.out.md` 取未截断全文；Round 2 及后续轮次优先传 `resume_session_id=上一轮_session_id` 复用只读会话上下文。保留按需联网能力（外部 API/上游新版/生僻报错优先查权威链接，纯本地源码分析直接引路径与行号，无需凑外部链接）。
+> 注：对 GPT 一律采用 `dispatch_swarm_tasks(mode="research", wait=false, ...)` + 后台 `wait_tasks.py --any` 异步等待；完成后仅提取【核心立场】直出并附 `<task_id>.out.md` 本地链接（不把几百行全文复述进主对话）。Round 2 及后续轮次优先传 `resume_session_id=上一轮_session_id` 复用只读会话上下文。源码深读与体检交由 Codex 自行按路径只读排查，主控无需把整仓源码塞入 Prompt。
 
-### 模板 A · GPT Round 1（初始方案起草 · 含源码证据包直喂）
+### 模板 A · GPT Round 1（初始方案起草 · 轻量化路径指引）
 
 ```markdown
 你是多模型方案圆桌的首发架构师（只读模式，严禁修改任何本地文件）。
@@ -42,14 +37,14 @@
 ## 老板原始需求
 {{USER_REQUEST}}
 
-## 主控已核验的仓库现状（≤10 行）
+## 主控已核验的精简现状（≤10 行）
 {{VERIFIED_FACTS}}
 
-## 关键源码证据包（主控已直读核实，文件路径 + 行号 + 核心片段）
-{{SOURCE_EVIDENCE_PACK}}
+## 重点排查目标路径（请自行按路径只读核查源码）
+{{TARGET_PATHS_OR_KEY_POINTERS}}
 
 ## 你的任务
-优先基于上方已核实的源码证据包开展架构设计；仅在证据包未覆盖的必要盲区做极简只读补查（Windows 受限沙箱下避免运行复杂 PowerShell/.NET 脚本，防止 `ConstrainedLanguageMode` 报错与 GBK 乱码），产出第 1 版工程落地方案。
+围绕上方目标路径自行只读核查真实源码（Windows 受限沙箱下避免运行复杂 PowerShell/.NET 脚本，防止 `ConstrainedLanguageMode` 报错与 GBK 乱码），产出第 1 版工程落地方案。
 （按需使用联网检索：涉及上游新版、外部 API 或官方文档时附可核验权威链接；纯本地源码分析直接标注文件路径与行号，无需为凑形式额外联网。）
 
 ## 强制输出格式（中文，分两段）
@@ -65,7 +60,7 @@
 
 ### 模板 B · GPT Round N（通用多轮迭代：只读续接 / 反驳 / 吸纳 / 分层收敛）
 
-> 适用于 Round 2、Round 3……以及老板追改后的任意新一轮迭代。优先传 `mode="research", resume_session_id=上一轮_session_id, wait=false` 热续接只读会话，免除重复冷启动扫仓；若有新涉及的源码行，随 `{{SUPPLEMENTAL_SOURCE_SNIPPETS}}` 直接喂入。
+> 适用于 Round 2、Round 3……以及老板追改后的任意新一轮迭代。优先传 `mode="research", resume_session_id=上一轮_session_id, wait=false` 热续接只读会话，免除重复冷启动扫仓；如需补查新文件，仅附路径指引即可。
 
 ```markdown
 你是多模型方案圆桌的架构师，正在进行第 {{ROUND_NUM}} 轮交叉迭代评审（只读模式，严禁修改任何本地文件）。
@@ -79,11 +74,11 @@
 ## 本轮需要你回应的新输入（Gemini 评审 / Claude 裁决红线 / 老板新要求）
 {{NEW_FEEDBACK_TO_ADDRESS}}
 
-## 本轮补充源码证据（若有）
-{{SUPPLEMENTAL_SOURCE_SNIPPETS}}
+## 本轮补充排查路径（若有）
+{{SUPPLEMENTAL_TARGET_PATHS}}
 
 ## 你的任务
-请基于已读上下文与补充证据直接聚焦未决分歧给出回应（Windows 受限沙箱下避免复杂 PowerShell/.NET 脚本）：
+请基于已读上下文与补充路径直接聚焦未决分歧给出回应（Windows 受限沙箱下避免复杂 PowerShell/.NET 脚本）：
 1. **逐点定性**：哪些批评/风险确实成立并需要吸纳修正；哪些建议同样低估了真实源码复杂度或会导致范围膨胀（用代码事实反驳）；
 2. **防膨胀分层**：避免把所有补丁无差别塞进首期必做范围，明确拆分 **P0 必做（含前置验证与分级止损线）** 与 **P1 进阶延后项**；
 3. **收敛判断**：说明本轮修订后你是否认为技术路线已经可以定稿，或仍有哪些具体未解分歧。

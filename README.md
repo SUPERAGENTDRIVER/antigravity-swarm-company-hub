@@ -1,24 +1,23 @@
 <p align="center"><img src="assets/logo.png" width="112" alt="Swarm Company Console logo"></p>
 
-# Swarm Company Console (`swarm-company-hub` v1.5.0)
+# Swarm Company Console (`swarm-company-hub` v1.5.1)
 
 [![Release](https://img.shields.io/github/v/release/SUPERAGENTDRIVER/antigravity-swarm-company-hub)](https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Antigravity Plugin](https://img.shields.io/badge/Antigravity-Plugin-6f42c1)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab)
 
-> **快速安装**：`agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub`
+> **一行命令安装**：`agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub`
 
-这套插件把 **Google Antigravity** 打造成一家管理严密的“软件总包公司”，融合 **多账号 CODEX_HOME / API 混合蜂群**、**官方 Antigravity CLI（`agy`）三体协同星盘**、**稀缺顾问三关口护栏**、**工蜂实时进展按需抽屉** 与 **独立只读 IQC 真机终审**：
+**一句话介绍**：把 **Google Antigravity** 变成一支分工明确的 AI 软件外包团队——**你当老板提需求、拍板，主 AI 负责拆任务管进度，多个 GPT/API 账号或原生子代理并行写代码且互不覆盖文件，最后由独立的质检 AI 真机验收。**
 
-- **你是甲方老板**：只提业务目标、在关键分叉与待拍板队列处拍板、看最终效果验收。
-- **Gemini 主模型是项目经理兼总架构师**：唯一维护 `docs/STATE.md` 状态主账本与 `docs/PREVENTION.md` 防错清单，锁死跨模块接口契约与互不重叠的文件领地。
-- **配套三模型圆桌方案 Skill（`skills/generate-plan/`）**：在写代码之前，可触发 `generate-plan` 由 **Gemini 主控 × GPT（只读 `research` 热续接）× Claude（稀缺顾问 `consult` 把关）** 多轮交叉打磨直至达成共识并由老板拍板，且每轮真实评价原样直出。
-- **施工蜂群支持一键双模切换与自动路由**：
-  - **开启外部 Codex / API 蜂群时**：支持多账号隔离 `CODEX_HOME` OAuth（含指纹浏览器 **Copy Link**、真实 `codex app-server model/list` 探测与刷新）、官方/第三方 OpenAI 兼容 API（自动补 `/v1`、自适应直连优先 + 本地代理回退、`/models` 与多协议配额探测），以及 **「GPT 模型池 · 自动路由有额度账号」（`auto::<canon>`）** 同锁原子按健康/余额/空闲槽自动择优调度。
-  - **官方 `agy` CLI 通道与混合终审**：合规接入本地 `agy.exe`（自动清理 `SSH_*` 防误判并支持本地代理探活），策略页可选 `Agy` 真实具体模型或 4 档 `iqc-auditor`（`inherit` / `pro` / `flash` / `flash_lite`），并支持 `max` / `ultra` / `persistent` 等全部 8 档思考强度。
-  - **关闭外部 Codex 蜂群时**：零外部依赖，无缝切换为 Antigravity 原生 `native-worker` 并行子代理 + 文件领地互斥锁施工。
-- **独立只读 IQC 终审（`iqc-auditor` / `codex_review_changes`）**：严格按 **【挡上线】** 与 **【建议】** 两级输出验收报告，支持 `resume_session_id` 热续接，最多 2 轮精准返工熔断。
+### 它能帮你解决什么痛点？
+- **一个 AI 干大活太慢、上下文容易爆** → 自动把需求拆成互不冲突的小模块，**多个 AI 同时并行写代码**，并带文件隔离锁，防止同时改乱同一个文件。
+- **单账号额度不够用 / 中转站偶尔抽风** → 支持把多个 Codex 账号和 OpenAI 兼容 API 放进同一个池子，**自动挑健康且有余额的账号顶上**，某个账号报错会自动绕开。
+- **还没想清楚方案就直接瞎改代码** → 内置 `generate-plan` **三模型方案评审会**，写代码前让 Gemini、GPT、Claude 多轮挑刺打磨方案，每轮原话直接给你看，你拍板再开工。
+- **后台跑任务像黑盒，不知道卡在哪了** → 控制台随时点开 **「看进展」抽屉** 实时看每个 AI 的思考与日志，还支持用 **iPad / 局域网副屏只读监工**。
+- **AI 自己写完自己说“没问题”不靠谱** → 每次完工后交给**独立只读质检员（IQC）** 跑真实入口测试，把问题分成 **【挡上线】** 和 **【建议】** 两级，挡上线问题清零才交付。
+- **没有外部 Codex / API 也能用** → 在面板里一键切换为**纯 Antigravity 原生并行模式**，零外部依赖照样享受任务拆解、文件隔离锁与独立质检。
 
 ---
 
@@ -45,7 +44,7 @@ agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company
 
 ### 下载 Release 安装包（方式 A / B 使用）
 
-到 [Releases 页面](https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub/releases/latest) 下载 `swarm-company-hub-v1.5.0.zip`，解压后打开终端进入 `swarm-company-hub/` 目录：
+到 [Releases 页面](https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub/releases/latest) 下载 `swarm-company-hub-v1.5.1.zip`，解压后打开终端进入 `swarm-company-hub/` 目录：
 
 ### 方式 A：一键安装脚本（推荐，自动适配 Windows/macOS/Linux Python 路径）
 
@@ -82,7 +81,7 @@ python install.py --preview --lan --read-only-lan
 1. **三体融合深空工业风控制台（SEP-1865 MCP App · 死守 5 模型工具）**：
    - **三体 3D 协同星盘（`ui/src/js/orbit_view.js`）与圆形额度环**：轻量 2D-Canvas 实时轨道投影（`document.hidden` 自动休眠，MIT 署名源自 `AFangTeam/TriBody-Agents`），同步展示 `hub`/`executor`/`advisor` 真实配额与点击详情。
    - **账号与接入**：本机默认 OAuth（`codex app-server model/list` 真实探测 + 刷新）、新增多账号 OAuth（Copy Link）、兼容 API 多协议配额探测（`/v1/usage`、Subscription、Credit Grants、`/models`）以及跨账号「GPT 模型池 · 自动路由有额度账号」。
-   - **稀缺顾问三关口护栏（`server/advisor_gate.py`）**：按项目路径隔离的 5h 滚动 3 次限流（低额 `<30%` 熔断）、支持 `auto_judge` 零成本本地研判常规改码跳过、极简无工具简报模板（`templates/ADVISOR_GATE_BRIEF.md`）与「待拍板队列」。
+   - **稀缺顾问防烧保护（`server/advisor_gate.py`）**：按项目隔离的 5h 滚动上限（默认 3 次，面板可直接调整 1–50 次；低额 `<30%` 自动熔断保护）、常规小改零消耗跳过（`auto_judge`）、实时显示已调用次数与已用额度，以及「待拍板队列」。
    - **工蜂实时进展按需抽屉（`ui/src/js/task_drawer.js`）**：运行条、监控列表与星盘详情「看进展」三处入口；抽屉关闭 0 请求，展开且 `running` 时每 1.5s 按字节偏移增量拉取 `get_task_transcript`，支持多工蜂切换、对话流/原始日志双视图及全槽位 `api_key` 脱敏。
    - **仿菜单栏浮层（`M`）、`⌘K` 指令面板与更新解耦**：`stale_process`（仅 `server/**/*.py` 变更）与 `ui_mtime`（仅前端变更）分离提醒，并支持 SEP-1865 宿主深浅主题自动同步。
 2. **配套双技能（`skills/`）**：
@@ -100,7 +99,7 @@ python install.py --preview --lan --read-only-lan
 
 ```text
 swarm-company-hub/
-├── plugin.json                         # Antigravity 插件清单 (v1.5.0)
+├── plugin.json                         # Antigravity 插件清单 (v1.5.1)
 ├── assets/logo.png                     # 插件图标
 ├── LICENSE / THIRD_PARTY_NOTICES.md    # MIT 许可证与第三方归属声明
 ├── CHANGELOG.md                        # 版本更新日志
@@ -143,7 +142,7 @@ swarm-company-hub/
 │   ├── console.html                    # 自动拼装生成的自包含单文件控制台
 │   └── src/                            # 前端模块化源码（2 CSS + 1 HTML + 8 JS）
 └── scripts/
-    ├── e2e_verify.py                   # 隔离临时数据目录的全量真实进程 E2E 验收套件（238 项）
+    ├── e2e_verify.py                   # 隔离临时数据目录的全量真实进程 E2E 验收套件（282 项）
     └── package.py                      # 一键生成干净可分发 ZIP 安装包
 ```
 
@@ -157,7 +156,7 @@ python -B ui/build.py
 python -B scripts/e2e_verify.py
 
 # 生成干净可分发的跨平台 ZIP 发布包（自动排除 .git / __pycache__ 并泛化本机路径）
-python scripts/package.py --output ./dist/swarm-company-hub-v1.5.0.zip
+python scripts/package.py --output ./dist/swarm-company-hub-v1.5.1.zip
 ```
 
 ### 发布新版本（维护者）

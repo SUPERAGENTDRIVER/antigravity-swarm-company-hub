@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "swarm-company-hub",
   "displayName": "Swarm Company Console",
-  "version": "1.5.0",
-  "description": "多账号 CODEX_HOME、API 与官方 Antigravity CLI（含 Agy Claude 额度）混合蜂群控制台，内置三体 3D 协同星盘、真实圆形额度环、稀缺顾问三关口护栏、副屏/iPad 局域网只读监工与高并发文件领地互斥锁。",
+  "version": "1.5.1",
+  "description": "把 Google Antigravity 变成多 AI 协同开发团队：支持多账号 GPT/API 自动轮换并行写代码、Claude 关键决策把关、文件隔离防冲突、实时查看后台进度，以及独立的质检验收。",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "检查一下蜂群和账号状态",

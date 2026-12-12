@@ -29,6 +29,11 @@ _GATE_KEYWORDS = (
         "方案对比", "architecture", "refactor", "migration", "protocol", "security", "trade-off", "tradeoff", "fork",
     )),
 )
+_ASCII_GATE_PATTERNS = {
+    kw: re.compile(rf"(?<![A-Za-z0-9_]){re.escape(kw)}(?![A-Za-z0-9_])", re.IGNORECASE | re.ASCII)
+    for _, _, keywords in _GATE_KEYWORDS
+    for kw in keywords if kw.isascii()
+}
 
 
 def assess_advisor_gate(
@@ -41,7 +46,10 @@ def assess_advisor_gate(
     text = "\n".join(part for part in (user_goal, verified_facts, option_a, option_b) if part).strip()
     lower = text.lower()
     for gate_id, label, keywords in _GATE_KEYWORDS:
-        hits = [kw for kw in keywords if kw.lower() in lower]
+        hits = [
+            kw for kw in keywords
+            if (_ASCII_GATE_PATTERNS[kw].search(text) if kw.isascii() else kw.lower() in lower)
+        ]
         if hits:
             return {
                 "needed": True,
@@ -91,13 +99,16 @@ def _utc(ts):
     return datetime.fromtimestamp(ts, timezone.utc).isoformat()
 
 
-def _budget(state, pct, now, project=""):
+def _budget(state, pct, now, project="", max_calls=3):
+    base_limit = max_calls
+    if not isinstance(base_limit, int) or isinstance(base_limit, bool) or not 1 <= base_limit <= 50:
+        base_limit = 3
     if pct is None:
-        limit, mode = 2, "unknown_quota"
+        limit, mode = min(2, base_limit), "unknown_quota"
     elif pct < 30:
         limit, mode = 0, "circuit_breaker"
     else:
-        limit, mode = 3, "normal"
+        limit, mode = base_limit, "normal"
     proj_key = _path(project)
     cutoff = now - 18000
     window = [r for r in reversed(state.get("gates", []))
@@ -113,7 +124,7 @@ def _budget(state, pct, now, project=""):
                 overflow_used += 1
     used = len(window) + overflow_used
     return dict(limit=limit, used=used, remaining=max(0, limit - used),
-                window_hours=5.0, mode=mode, recent=window[:10])
+                window_hours=5.0, mode=mode, recent=window[:10], configured_limit=base_limit)
 
 
 def _path(value):
@@ -263,12 +274,13 @@ class AdvisorGateStore:
             Path(tmp.name).unlink(missing_ok=True)
 
     def get_gate_budget(self, advisor_pct: Optional[float] = None, now_ts: Optional[float] = None,
-                        project: str = "") -> Dict[str, Any]:
+                        project: str = "", max_calls: int = 3) -> Dict[str, Any]:
         with self._lock:
-            return _budget(self._read(), advisor_pct, time.time() if now_ts is None else now_ts, project=project)
+            return _budget(self._read(), advisor_pct, time.time() if now_ts is None else now_ts,
+                           project=project, max_calls=max_calls)
 
     def reserve_gate(self, event_id: str, gate: str, reason: str = "", override: bool = False,
-                     advisor_pct: Optional[float] = None, project: str = "") -> Dict[str, Any]:
+                     advisor_pct: Optional[float] = None, project: str = "", max_calls: int = 3) -> Dict[str, Any]:
         error = validate_enum(gate, ALLOWED_GATES, "gate")
         if error:
             return error
@@ -278,7 +290,7 @@ class AdvisorGateStore:
             records = state["gates"]
             if any(r["event_id"] == event_id for r in records):
                 return make_error("DUPLICATE_EVENT", "此事件已预留关口", allowed=False)
-            budget = _budget(state, advisor_pct, now, project=project)
+            budget = _budget(state, advisor_pct, now, project=project, max_calls=max_calls)
             if not budget["remaining"] and not override:
                 code = "ADVISOR_CIRCUIT_BREAKER" if budget["limit"] == 0 else "GATE_BUDGET_EXHAUSTED"
                 return make_error(code, "顾问额度触发熔断" if not budget["limit"] else "本窗口关口已用尽",
@@ -298,10 +310,24 @@ class AdvisorGateStore:
             state["gates"] = records[-200:]
             self._save(state)
             return dict(ok=True, allowed=True, override=bool(override), record=rec,
-                        budget=_budget(state, advisor_pct, now, project=project))
+                        budget=_budget(state, advisor_pct, now, project=project, max_calls=max_calls))
+
+    def release_gate_reservation(self, event_id: str) -> Dict[str, Any]:
+        with self._lock:
+            if not isinstance(event_id, str) or not event_id:
+                return dict(ok=True, released=False, event_id="")
+            state = self._read()
+            records = state["gates"]
+            retained = [r for r in records if r.get("event_id") != event_id]
+            released = len(retained) != len(records)
+            if released:
+                state["gates"] = retained
+                self._save(state)
+            return dict(ok=True, released=released, event_id=event_id)
 
     def evaluate_routing(self, gemini_pct: Optional[float], executor_pct: Optional[float], claude_pct: Optional[float],
-                         must_consult_projects: Optional[List[str]] = None, project: str = "") -> Dict[str, Any]:
+                         must_consult_projects: Optional[List[str]] = None, project: str = "",
+                         max_calls: int = 3) -> Dict[str, Any]:
         if executor_pct is not None and executor_pct < 20:
             tier, summary = "executor_recovery", "执行池额度偏低，轻量活直办，重活暂缓"
         elif gemini_pct is not None and gemini_pct < 30:
@@ -315,7 +341,7 @@ class AdvisorGateStore:
         project = _path(project)
         consult = any(_project_matches(project, _path(p)) for p in must_consult_projects or [])
         return dict(tier=tier, summary=summary + ("。重要项目直请顾问生效" if consult else ""),
-                    must_consult=consult, gate_budget=self.get_gate_budget(claude_pct, project=project))
+                    must_consult=consult, gate_budget=self.get_gate_budget(claude_pct, project=project, max_calls=max_calls))
 
     def create_decision(self, question: str, options: List[str], recommended: str = "", task_id: str = "") -> Dict[str, Any]:
         if not isinstance(question, str) or not question.strip():
@@ -365,7 +391,8 @@ class AdvisorGateStore:
         quotas = dict(hub=hub, executor=executor, advisor=advisor)
         with self._lock:
             routing = self.evaluate_routing(hub["remaining_pct"], executor["remaining_pct"], advisor["remaining_pct"],
-                                            settings.get("must_consult_projects"), settings.get("active_workspace_dir") or "")
+                                            settings.get("must_consult_projects"), settings.get("active_workspace_dir") or "",
+                                            max_calls=settings.get("advisor_max_calls_per_5h", 3))
             decisions = self.list_decisions()
             gates = self._read()["gates"]
         return dict(quotas=quotas, routing=routing, gates=routing["gate_budget"], decisions=decisions,

@@ -14,8 +14,8 @@ description: "多模型圆桌方案生成与多轮迭代评审（generate plan /
 
 ## 刚性铁律
 
-1. **原话透明直出（绝不吞掉模型评价）**：每次拿到 GPT 或 Claude 完工后的完整输出（优先用 `get_swarm_task_status` 或直读 `task.log_path` 同目录对应的 `<task_id>.out.md` 获取未截断全文），必须**立刻在当前对话框输出该模型的真实回复卡片**，再进入下一轮。严禁主控替其他模型代言、改写观点或把多轮合并成一句总结。
-2. **展开立场 + 折叠长文**：每轮卡片中，该模型的**核心立场 / 评价 / 反驳 / 拍板结论（3～8 句）必须直接展开显示**；长篇详细架构、模块清单与代码级步骤放入 `<details>` 折叠块（短回复 ≤250 字直接全部展开）。
+1. **核心立场原话直出 + 详文给文件链接（严禁在对话里复述几百行长文）**：每次拿到 GPT 或 Claude 完工后的输出（优先读取 `task.summary` 或仅截取 `<task_id>.out.md` 的 `【核心立场】` 段，**禁止把几百行全文重新生成复述进对话框**），必须**立刻在当前对话框输出该模型的真实回复卡片**，再进入下一轮。严禁主控替其他模型代言、改写观点或把多轮合并成一句总结。
+2. **极简展开 + 本地 `.out.md` 链接**：每轮卡片中，只直接展开该模型的**【核心立场】（4～6 句）**与动态进度栏；长篇详细架构、模块清单与代码级步骤**不再塞进 `<details>` 折叠块复述**，而是直接附上可点击的本地 `.out.md`（或 `.log`）文件链接（`file:///...`）供老板按需点开查看（短回复 ≤250 字如 Claude 精炼裁决直接全部展开）。
 3. **每轮动态汇报进度与预计剩余轮次**：每轮模型发言卡片末尾，必须附一行精炼的动态收敛状态栏（当前轮次、未闭环分歧数与具体项、**动态预估还需约几轮**及预计还需调用几次 Claude）。预估值随每轮新暴露的大坑或老板插话如实动态上调/下调，不写死总轮数。
 4. **Claude 额度精打细算**：严禁把整个代码仓库交给 Claude 盲扫。发送给 Claude 的 Prompt 必须以 `# 稀缺顾问关口简报` 开头触发透传，只喂入压缩后的「已核验事实（≤10 行）+ 累计争议演进 + 当前版本方案」（尽量 ≤1500 字）。
 5. **绝不伪造发言**：若 `mode="consult"` 返回 `skipped: true`（窗口次数用尽、低额熔断、未选模型或开关关闭），立即原样告知老板 `skip_reason` 与原因，由老板决定是否以 `override: true` 放行，或先由 GPT ↔ Gemini 继续打磨后再请 Claude 复审。
@@ -32,25 +32,25 @@ description: "多模型圆桌方案生成与多轮迭代评审（generate plan /
 
 ## 执行流程（收敛驱动的多轮弹性循环）
 
-### Phase 0 · 通道对齐与源码证据包直喂准备（0 Claude 消耗）
+### Phase 0 · 通道对齐与轻量化摸底（0 Claude 消耗 · 低上下文消耗）
 
 1. 调用 `open_swarm_console(workspace_dir=目标项目路径, ide_workspaces=[当前工作区])` 核验 Codex 槽位与自动顾问配置状态（纯讨论型方案可使用当前工作区或空目录）。
-2. **Gemini 主控本地毫秒级摸底与源码证据包打包**：若涉及本地项目，主控先读 `docs/STATE.md`（若存在）及争议靶点核心源码，提炼出 **≤10 行已核验仓库事实**，并将**关键源码证据包（真实文件路径、精确行号范围与核心代码片段）**直接整理备妥，随 Prompt 直喂给 GPT——避免 GPT 子进程在 Windows `windows.sandbox="unelevated"` 下反复拉起 `pwsh.exe` 撞上 `ConstrainedLanguageMode`（`.NET` 方法受限报错）与 GBK 中文乱码重读，大幅压缩单轮耗时。
-3. **完成标准**：通道状态已核实，已核验事实清单与关键源码证据包已备妥。
+2. **主控轻量化摸底（严禁全仓灌入主对话）**：若涉及本地项目，主控**仅读取精简的 `docs/STATE.md`（若存在）与极少数关键靶点片段**，提炼出 **≤10 行已核验仓库事实 + 待查目标文件路径清单**。严禁主控把上千行源码全量 `read_file` 塞进主对话再手工打包复述；源码深读与架构体检交给 Codex `mode="research"` 自行按路径只读排查。
+3. **完成标准**：通道状态已核实，精简事实清单与待查路径范围已备妥。
 
 ---
 
 ### Phase 1 · 并发盲评准备与首轮交锋（Round 1，异步防 3 分钟超时）
 
 1. **异步派发 GPT Round 1 + 主控并行准备独立评审**：
-   - 按 [templates.md](templates.md)「模板 A」携带**源码证据包**调用 `dispatch_swarm_tasks(mode="research", complexity="high", wait=false, ...)`，**同一回合立即用 `run_command` 后台执行返回的 `wait_any_command`（`wait_tasks.py --any`）**（防 MCP 180s 同步超时截断，保留按需联网能力，纯本地源码分析无需凑外链）；
-   - 等待唤醒前或同回合内，主控同步梳理本地架构盲区、工程成本与边界风险，打破“6 棒串行空等”。
+   - 按 [templates.md](templates.md)「模板 A」携带**精简事实与目标路径清单**调用 `dispatch_swarm_tasks(mode="research", complexity="high", wait=false, ...)`，**同一回合立即用 `run_command` 后台执行返回的 `wait_any_command`（`wait_tasks.py --any`）**（防 MCP 180s 同步超时截断，保留按需联网能力，纯本地源码分析无需凑外链）；
+   - 等待唤醒前或同回合内，主控同步梳理架构盲区、工程成本与边界风险，打破“6 棒串行空等”。
 2. **直出 Round 1 双视角卡片**：
-   - 后台唤醒后，调用 `get_swarm_task_status`（或直读 `<task_id>.out.md`）取未截断全文并记录 `gpt_session_id = task.session_id`，**立即输出 `🟢 ChatGPT / Codex · Round 1` 卡片**；
-   - 紧接结合 GPT 方案独立挑刺（直指核心盲区、工期/复杂度低估或架构风险），**同轮输出 `🔵 Gemini · Round 1` 卡片**。
+   - 后台唤醒后，记录 `gpt_session_id = task.session_id` 并定位 `<task_id>.out.md` 路径，**立即输出 `🟢 ChatGPT / Codex · Round 1` 卡片**（直接展开【核心立场】4～6 句 + 附可点击的 `.out.md` 本地链接，不复述长文）；
+   - 紧接按需查阅 `.out.md` 关键结论后独立挑刺（直指核心盲区、工期/复杂度低估或架构风险），**同轮输出 `🔵 Gemini · Round 1` 卡片**。
 3. **靶向迭代判定（拒绝无分歧机械乒乓）**：
    - 若首轮双方在核心架构与 P0 边界上已基本一致、无实质未决分歧，直接进入 Phase 2 步骤 2 请 Claude 终审把关；
-   - 若存在实质工程分歧，进入 Round 2：**优先复用 `gpt_session_id`** 按「模板 B」调用 `dispatch_swarm_tasks(mode="research", resume_session_id=gpt_session_id, complexity="high", wait=false, ...)` + 后台 `wait_tasks.py --any` 热续接只读上下文（免除 60s 重新冷启动扫仓税；若原会话不可用则自动回退常规 `mode="research"` 带源码证据包），完工后取全文**立即输出 `🟢 ChatGPT / Codex · Round 2` 卡片**。
+   - 若存在实质工程分歧，进入 Round 2：**优先复用 `gpt_session_id`** 按「模板 B」调用 `dispatch_swarm_tasks(mode="research", resume_session_id=gpt_session_id, complexity="high", wait=false, ...)` + 后台 `wait_tasks.py --any` 热续接只读上下文（免除冷启动扫仓税；若原会话不可用则自动回退常规 `mode="research"`），完工后**立即输出 `🟢 ChatGPT / Codex · Round 2` 卡片**（展开核心立场 + `.out.md` 链接）。
 
 ---
 
@@ -60,8 +60,8 @@ description: "多模型圆桌方案生成与多轮迭代评审（generate plan /
 
 1. **内圈靶向拉锯（GPT ↔ Gemini，复用 `resume_session_id` 按需多轮）**：
    - 只要双方仍有未解决的工程分歧、边界不清、复杂度反弹或实战大坑待补：
-     - **Gemini** 指出本轮新增实战坑、权衡取舍或源码约束（若有新涉及的本地代码行直接附入证据包），**输出 `🔵 Gemini · Round N` 卡片**；
-     - **GPT** 按「模板 B（持续迭代/分层修订）」使用 `mode="research", resume_session_id=gpt_session_id, wait=false` + `wait_tasks.py --any` 热续接回应，明确拆分 **P0 必做（含前置验证/止损线）** 与 **P1 进阶延后项**，完工后取未截断全文**输出 `🟢 ChatGPT / Codex · Round N` 卡片**（若返回新 `session_id` 则同步更新 `gpt_session_id`）。
+     - **Gemini** 指出本轮新增实战坑、权衡取舍或源码约束，**输出 `🔵 Gemini · Round N` 卡片**（精炼核心立场，不长篇复述）；
+     - **GPT** 按「模板 B（持续迭代/分层修订）」使用 `mode="research", resume_session_id=gpt_session_id, wait=false` + `wait_tasks.py --any` 热续接回应，明确拆分 **P0 必做（含前置验证/止损线）** 与 **P1 进阶延后项**，完工后**输出 `🟢 ChatGPT / Codex · Round N` 卡片**（展开【核心立场】+ 附 `.out.md` 链接；若返回新 `session_id` 则同步更新 `gpt_session_id`）。
    - **僵局检测（防止无效空转）**：若连续 2 轮互评未引入任何新源码事实、新风险或新方案变化（纯重复旧立场），暂停循环并把分歧焦点直接呈报老板裁定方向，或交由 Claude 居中仲裁。
 
 2. **外圈把关（Claude 阶段裁决 / 终审复核）**：
@@ -84,4 +84,4 @@ description: "多模型圆桌方案生成与多轮迭代评审（generate plan /
    - **老板可选项清单**：清晰列出老板可以自行决定要不要加、或选哪一档的项（如 P1 进阶能力、关键策略开关/边界取舍项、可延后项）。
 2. **停在老板决策点**：绝不擅自开始改业务代码。
    - **若老板提出新修改意见 / 质疑 / 新约束**：直接带着老板的新要求回到 **Phase 2（开启 `Round N+1`）**继续多轮讨论，直至再次收敛；
-   - **若老板明确回复“拍板 / 开工 / 按方案执行”**：方案正式冻结，无缝转入现有总包蜂群协作章程（更新 `docs/STATE.md` → 领地分波派活 Codex → 独立 IQC 真实入口验收）。
+   - **若老板明确回复“拍板 / 开工 / 按方案执行”**：方案正式冻结，无缝转入总包蜂群协作章程——`codex_enabled` 开启时**所有业务代码实现、修改与单测一律派给 Codex 实施**（主控仅维护 `docs/STATE.md` / `docs/PREVENTION.md`、派单与调度独立 IQC 验收）。

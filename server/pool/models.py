@@ -122,6 +122,8 @@ class SwarmTaskItem:
     error: str = ""
     log_path: str = ""
     hang_guard_triggered: bool = False
+    sandbox_bypassed: bool = False
+    sibling_touched: List[str] = field(default_factory=list)
 
 
 _NON_CODE_MODEL_TOKENS = (

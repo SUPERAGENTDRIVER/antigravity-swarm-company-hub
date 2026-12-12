@@ -1264,10 +1264,14 @@
     <section id="advisorGateCard" class="card">
       <div class="card-head">
         <h2 class="card-title">稀缺顾问（Claude）三关口保护与简报请示</h2>
-        <span id="advisorGateStatus" class="pill">关口余 --/3 (5h)</span>
+        <span id="advisorGateStatus" class="pill">已调用 -- 次 · 额度待同步</span>
       </div>
       <label class="chk-item"><input type="checkbox" role="switch" id="autoAdvisorChk" checked data-write-action /><span>开启自动顾问把关（总指挥遇到 3 类关键关口时自动请顾问）</span></label>
       <div id="advisorAutoStatus" class="card-meta" style="margin:6px 0 8px;">正在同步自动顾问状态...</div>
+      <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <span class="field-label">每项目 5h 调用上限（次）</span>
+        <input id="advisorMaxCallsInput" type="number" min="1" max="50" step="1" value="3" data-write-action />
+      </label>
       <div class="form-grid-2">
         <label><span class="field-label">顾问模型 · Agy Claude</span><select id="advisorModelSelect" style="width:100%;" data-write-action></select></label>
         <label><span class="field-label">关口类型</span>
@@ -1483,7 +1487,7 @@
   <footer class="system-footer">
     <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
     <span class="footer-divider" aria-hidden="true">|</span>
-    <span id="footerVersionText">v1.5.0</span>
+    <span id="footerVersionText">v1.5.1</span>
     <span class="footer-divider" aria-hidden="true">|</span>
     <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
   </footer>
@@ -1548,6 +1552,7 @@
         review_reasoning_effort: "auto",
         advisor_slot_id: "",
         advisor_model: "",
+        advisor_max_calls_per_5h: 3,
         auto_advisor_enabled: true,
         must_consult_projects: [],
         use_cli_default_model: true,
@@ -1581,7 +1586,7 @@
       tasks: [],
       ide_workspaces: [],
       newly_opened_workspaces: [],
-      server_meta: { version: "1.5.0", stale_process: false },
+      server_meta: { version: "1.5.1", stale_process: false },
       operation: reason ? { ok: false, error: reason } : undefined
     };
   }
@@ -1712,7 +1717,7 @@
       try {
         const initRes = await sendPostMessageRpc("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "gpt-swarm-console", version: "1.5.0" },
+          appInfo: { name: "gpt-swarm-console", version: "1.5.1" },
           appCapabilities: { availableDisplayModes: ["inline"] }
         }, 5000);
         syncHostTheme(initRes?.hostContext?.theme);
@@ -1984,6 +1989,9 @@
     const hub = qs.hub || {};
     const executor = qs.executor || {};
     const advisor = qs.advisor || {};
+    const advUsed = Number.isFinite(gates.used) ? gates.used : 0;
+    const advUsedPct = Number.isFinite(advisor.remaining_pct)
+      ? `${Math.max(0, Math.min(100, 100 - Math.round(advisor.remaining_pct)))}%` : "--%";
     const pctText = pct => Number.isFinite(pct) ? `${Math.round(pct)}%` : "--%";
     const agyHint = q => {
       if (q.status === "unauthenticated") return "未登录 agy，请终端运行 agy 登录";
@@ -1999,7 +2007,8 @@
         foot: executor.remaining_pct == null ? "API 按量 / 待刷新"
           : `周余量 ${pctText(executor.remaining_pct)} · 重置 ${fmtResetCountdown(executor.resets_at)}` },
       { role: "Advisor", name: "Claude", quota: advisor, hint: agyHint(advisor),
-        detail: windows(advisor), foot: `关口余 ${gates.remaining ?? "--"}/${gates.limit ?? "--"} (${gates.window_hours || 5}h)` }
+        detail: windows(advisor),
+        foot: `已调用 ${advUsed} 次 · 已用额度 ${advUsedPct}${gates.mode === "circuit_breaker" ? " · 低额熔断" : ""}` }
     ];
     const readings = document.querySelectorAll("#triPillBtn .tri-reading");
     const cards = rings.map(({ role, name, quota, hint, detail, foot }, i) => {
@@ -2516,8 +2525,17 @@
 
   function renderAdvisorGatePanel(snap) {
     const g = snap.tribody?.gates || {};
+    const used = Number.isFinite(g.used) ? g.used : 0;
+    const advisor = snap.tribody?.quotas?.advisor || {};
+    const rem = advisor.remaining_pct;
     const status = document.getElementById("advisorGateStatus");
-    status.textContent = `关口余 ${g.remaining ?? "--"}/${g.limit ?? "--"} (${g.window_hours || 5}h)`;
+    if (Number.isFinite(rem)) {
+      const remPct = Math.round(rem);
+      const usedPct = Math.max(0, Math.min(100, 100 - remPct));
+      status.textContent = `已调用 ${used} 次 · 已用额度 ${usedPct}%（余 ${remPct}%）`;
+    } else {
+      status.textContent = `已调用 ${used} 次 · 额度待同步`;
+    }
     status.classList.toggle("pill-red", g.mode === "circuit_breaker");
     status.classList.toggle("pill-amber", g.mode === "unknown_quota");
     status.classList.toggle("pill-green", g.mode === "normal");
@@ -2546,7 +2564,8 @@
       el.style.color = "var(--amber)";
       return;
     }
-    el.textContent = `✓ 全自动顾问已就绪 · 遇关键关口将自动调用 ${model}（5h 防烧护栏生效中）`;
+    const maxCalls = settings.advisor_max_calls_per_5h ?? 3;
+    el.textContent = `✓ 全自动顾问已就绪 · 遇关键关口将自动调用 ${model}（每项目 5h 上限 ${maxCalls} 次 · 防烧护栏生效中）`;
     el.style.color = "var(--green)";
   }
 
@@ -2586,6 +2605,10 @@
     const revDisp = formatModelDisplay(useDef, cfg.review_model, cfg.review_slot_id);
     const summaryText = `写码 ${workDisp} (${wEffort}) · 终审 ${revDisp} (${rEffort}) · 并发 ${maxParLabel} · 账本护栏 ${reqState ? "开" : "关"} · 递进 ${nestedOn ? "开" : "关"}`;
     updateAdvisorAutoStatus(cfg);
+    const maxCallsEl = document.getElementById("advisorMaxCallsInput");
+    if (document.activeElement !== maxCallsEl) {
+      maxCallsEl.value = String(cfg.advisor_max_calls_per_5h ?? 3);
+    }
     const codexChk = document.getElementById("codexEnabledChk");
     if (codexChk && !codexChk.disabled) {
       codexChk.checked = cfg.codex_enabled !== false;
@@ -2716,6 +2739,39 @@
     }
   });
 
+  function parseAdvisorMaxCalls(raw) {
+    const val = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isInteger(val) || val < 1 || val > 50) {
+      showToast("⚠️ 每项目 5h 调用上限必须为 1 到 50 之间的整数");
+      return null;
+    }
+    return val;
+  }
+
+  document.getElementById("advisorMaxCallsInput").addEventListener("change", async (ev) => {
+    const el = ev.target;
+    const previous = String(latestSnapshot?.settings?.advisor_max_calls_per_5h ?? 3);
+    const val = parseAdvisorMaxCalls(el.value);
+    if (val === null) {
+      el.value = previous;
+      return;
+    }
+    el.disabled = true;
+    try {
+      const snap = await callServerTool("app_update_settings", { settings: { advisor_max_calls_per_5h: val } });
+      if (!snap?.summary || snap === latestSnapshot || snap.operation?.ok === false || snap?.isError === true) {
+        throw new Error(snap?.operation?.error || snap?.error || "未收到设置保存结果");
+      }
+      renderDashboard(snap, { syncControls: true });
+      showToast(`✓ 顾问每项目 5h 调用上限已设为 ${val} 次`);
+    } catch (err) {
+      el.value = previous;
+      showToast("⚠️ 保存顾问调用上限失败" + (err?.message ? "：" + err.message : ""));
+    } finally {
+      restoreWriteControlState(el);
+    }
+  });
+
   document.getElementById("advisorModelSelect").addEventListener("change", async (ev) => {
     const el = ev.target;
     const advisor = parseModelSelection("advisorModelSelect");
@@ -2739,6 +2795,8 @@
   });
 
   document.getElementById("saveStrategyBtn").addEventListener("click", async () => {
+    const maxCalls = parseAdvisorMaxCalls(document.getElementById("advisorMaxCallsInput").value);
+    if (maxCalls === null) return;
     const w = parseModelSelection("workModelSelect", "workCustomInput");
     const r = parseModelSelection("reviewModelSelect", "reviewCustomInput");
     const advisor = parseModelSelection("advisorModelSelect");
@@ -2759,6 +2817,7 @@
       review_reasoning_effort: rEffort,
       advisor_slot_id: advisor.slotId,
       advisor_model: advisor.model,
+      advisor_max_calls_per_5h: maxCalls,
       must_consult_projects: mustConsultProjects,
       service_tier: document.getElementById("serviceTierSelect").value,
       max_parallel_workers: maxPar,

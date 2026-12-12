@@ -1252,10 +1252,11 @@ def t10(r):
     r.check("T10 suggestedPrompts official range", 1 <= len(prompts) <= 3)
     required = ("AFangTeam/TriBody-Agents", "orbitCanvas", "tribodyQuotaStrip", "advisorGateCard",
                 "decisionsCard", "cmdPaletteDialog", "autoAdvisorChk", "advisorAutoStatus",
-                "mustConsultProjectsInput")
+                "mustConsultProjectsInput", 'id="advisorMaxCallsInput"', "已用额度")
     r.check("T10 console v1.5 assets and attribution", all(token in html for token in required) and
             "detailEl.hidden = false" in html,
             [token for token in required if token not in html])
+    r.check("T10 console drops the legacy gate balance label", "关口余" not in html)
     sys.path.insert(0, str(SERVER))
     try:
         from pool.agy_cli import _is_local_proxy_reachable
@@ -1349,6 +1350,8 @@ def t10(r):
 
 def _t11_gates(r, temp):
     from advisor_gate import AdvisorGateStore
+    from codex_pool import CodexSwarmPool
+    from mcp_server import SwarmMcpDispatcher
 
     now = time.time()
     state = temp / "tribody_state.json"
@@ -1365,6 +1368,48 @@ def _t11_gates(r, temp):
     low = store.reserve_gate("low", gate, advisor_pct=20.0, project="proj-y")
     r.check("T11 low quota trips circuit breaker on a fresh project",
             low.get("error_code") == "ADVISOR_CIRCUIT_BREAKER" and low["budget"]["used"] == 0, low)
+
+    pool = CodexSwarmPool(data_dir=temp / "advisor-limit-data")
+    key = "advisor_max_calls_per_5h"
+    project = str(temp / "advisor-limit-project")
+    Path(project).mkdir()
+    with pool._executor:
+        r.check("T11 advisor limit defaults to 3", pool.settings.get(key) == 3, pool.settings.get(key))
+        for value in (0, 51, True, "3"):
+            result = pool.update_settings({key: value})
+            r.check(f"T11 reject advisor limit {value!r}",
+                    result.get("ok") is False and result.get("error_code") == "INVALID_ARGUMENT", result)
+
+        updated = pool.update_settings({key: 5})
+        r.check("T11 set advisor limit to 5", updated.get("ok") is True, updated)
+        dispatcher = SwarmMcpDispatcher(pool)
+        status = {"installed": True, "logged_in": True}
+        high = {"five_hour_remaining_pct": 80.0, "weekly_remaining_pct": 80.0}
+        with patch.object(pool, "get_agy_status", return_value={**status, "claude": high}):
+            for number in range(1, 7):
+                reply = dispatcher.call_tool("app_manage_tribody", {
+                    "action": "reserve_gate", "event_id": f"limit-{number}", "gate": gate, "workspace_dir": project,
+                })
+                payload = reply["structuredContent"]
+                op = payload.get("operation", payload)
+                if number <= 5:
+                    r.check(f"T11 advisor reservation {number}/5",
+                            reply["isError"] is False and op.get("allowed") is True, op)
+                else:
+                    r.check("T11 sixth reservation exhausts the configured project limit",
+                            reply["isError"] is True and op.get("error_code") == "GATE_BUDGET_EXHAUSTED" and
+                            op.get("budget", {}).get("configured_limit") == 5, op)
+
+        updated = pool.update_settings({key: 1})
+        r.check("T11 set advisor limit to 1", updated.get("ok") is True, updated)
+        settings = {**pool.settings, "active_workspace_dir": project}
+        unknown = pool.tribody.build_tribody_snapshot({**status, "claude": {}}, [], [], [], settings)["gates"]
+        r.check("T11 unknown quota respects advisor limit of 1", unknown.get("limit") == 1, unknown)
+        quota = {"five_hour_remaining_pct": 20.0, "weekly_remaining_pct": 20.0}
+        low = pool.tribody.build_tribody_snapshot({**status, "claude": quota}, [], [], [], settings)["gates"]
+        r.check("T11 circuit breaker preserves configured advisor limit",
+                low.get("limit") == 0 and low.get("mode") == "circuit_breaker" and
+                low.get("configured_limit") == 1, low)
 
 
 def _t11_routing(r, pool, ws):
@@ -1667,6 +1712,319 @@ def _t11_transcript(r, pool, ws):
             and "进展气泡🚀" in joined and final_count_before_last == 0)
 
 
+def _t11_p0_gates(r, pool):
+    from advisor_gate import assess_advisor_gate
+
+    store = pool.tribody
+    words = ("build", "require", "suite", "guide", "uid", "linux", "flux", "build_ui")
+    results = [pool.start_task(word, word, "", mode="consult", gate="auto_judge") for word in words]
+    r.check("T11 P0 embedded UI/UX signals skip dispatch without spending budget",
+            all(assess_advisor_gate(word)["needed"] is False for word in words) and
+            all(res.get("skip_reason") == "auto_judge_not_needed" for res in results) and
+            store.get_gate_budget()["used"] == 0 and not pool.tasks, results)
+    cases = {"调整UI配色": "visual_or_tone", "UI/UX review": "visual_or_tone",
+             "architecture trade-off": "major_plan_fork"}
+    hits = {goal: assess_advisor_gate(goal) for goal in cases}
+    r.check("T11 P0 standalone and Chinese-adjacent advisor signals",
+            all(hits[goal]["needed"] is True and hits[goal]["resolved_gate"] == gate for goal, gate in cases.items())
+            and "UI" in hits["调整UI配色"]["matched_signals"], hits)
+
+    first = store.reserve_gate("first", "visual_or_tone")
+    second = store.reserve_gate("second", "major_plan_fork")
+    released = store.release_gate_reservation("first")
+    remaining = store.get_gate_budget()
+    r.check("T11 P0 exact reservation rollback preserves the second event",
+            first.get("allowed") and second.get("allowed") and second["budget"]["remaining"] == 0 and
+            released.get("released") is True and remaining["remaining"] == remaining["used"] == 1 and
+            remaining["recent"] == [second["record"]], (released, remaining))
+    with patch.object(pool._executor, "submit", side_effect=RuntimeError("stub submit rejected")):
+        failed = pool.start_task("UI", "UI", "", mode="consult", gate="visual_or_tone", wait=True)
+    r.check("T11 P0 unstarted advisor submission refunds only its own event",
+            failed.get("ok") is False and failed.get("error") == "stub submit rejected" and
+            failed["gate"]["budget"]["used"] == 2 and store.get_gate_budget() == remaining, failed)
+
+
+def _t11_p0_territory(r, pool, ws):
+    locks = pool.locks
+    unsafe = ("../escape.py", r"C:\abs.py", r"C:rel.py", r"\\server\share\a.py", "Docs/STATE.md")
+    accepted = [path for path in unsafe if locks.acquire_lock("bad", "bad", "codex", str(ws), [path])[0]]
+    r.check("T11 P0 reject traversal, drive, UNC and ledger aliases", not accepted and not locks.list_locks(),
+            accepted)
+
+    ok, msg, base = locks.capture_workspace_baseline(str(ws))
+    # Change only the on-disk generation, leaving this manager's cached counter untouched.
+    path = pool.data_dir / "territory_locks.json"
+    disk = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"locks": {}, "generation": 0}
+    valid = ok and isinstance(base, tuple) and len(base) == 4 and isinstance(base[3], int)
+    r.check("T11 P0 baseline carries the persisted generation", valid and base[3] == disk["generation"], msg)
+    if not valid:
+        return
+    (ws / "prior.py").write_text("prior", encoding="utf-8")
+    disk["generation"] += 1
+    path.write_text(encode(disk), encoding="utf-8")
+    held, msg, record = locks.acquire_lock("next", "next", "codex", str(ws), ["next.py"], shared_baseline=base)
+    (ws / "next.py").write_text("next", encoding="utf-8")
+    audit = locks.audit_and_release("next")
+    r.check("T11 P0 external generation invalidates shared baseline before new edits",
+            held and "prior.py" not in base[1] and
+            "prior.py" in record.baseline_snapshots and audit["released"] and
+            audit["changed_files"] == ["next.py"] and audit["boundary_violations"] == [], (msg, audit))
+
+
+def _p0_task(tid, ws, status, created):
+    from pool.models import SwarmTaskItem
+
+    return SwarmTaskItem(task_id=tid, title=tid, mode="work", engine="codex", slot_id="local-default",
+                         slot_label="stub", model="cli-default", service_tier="fast", reasoning_effort="low",
+                         workspace_dir=str(ws), owned_paths=[tid + ".py"], state_doc_path="docs/STATE.md",
+                         status=status, created_at=created, started_at=created)
+
+
+def _t11_p0_retention(r, pool, ws):
+    now = time.time()
+    pool._stale_native_delegated_sec = 600
+    active = {"task-running": "running", "task-queued": "queued", "task-native": "native_delegated"}
+    for tid, status in active.items():
+        pool.tasks[tid] = _p0_task(tid, ws, status, now - (120 if tid == "task-native" else 1200))
+    pool.tasks["task-stale"] = _p0_task("task-stale", ws, "native_delegated", now - 1200)
+    recent = [f"task-done-{i}" for i in range(60)]
+    for i, tid in enumerate(recent):
+        pool.tasks[tid] = _p0_task(tid, ws, "completed", now - i)
+    pool._save_state()
+    saved = json.loads(pool.state_file.read_text(encoding="utf-8"))["recent_tasks"]
+    r.check("T11 P0 persist running, queued and fresh native tasks beyond 60",
+            all(saved.get(tid, {}).get("status") == status for tid, status in active.items()), list(saved))
+    r.check("T11 P0 stale native loses protection without truncating recent history",
+            set(saved) == set(recent) | set(active), list(saved))
+
+    root = pool.logs_root
+    old = now - 15 * 86400
+
+    def seed(path, stamp):
+        path.write_text("keep", encoding="utf-8")
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def group(tid, stamp):
+        files = [seed(root / (tid + suffix), stamp) for suffix in (".log", ".out.md", ".stdout.json", ".prompt.md")]
+        tmp = root / "_tmp" / tid
+        tmp.mkdir(parents=True)
+        seed(tmp / "nested.txt", stamp)
+        os.utime(tmp, (stamp, stamp))
+        return files + [tmp]
+
+    held, msg, _ = pool.locks.acquire_lock("task-locked", "holder", "codex", str(ws), ["locked.py"])
+    try:
+        protected = [p for tid in (*active, recent[-1], "task-locked") for p in group(tid, old)]
+        protected += [seed(root / (tid + ".log"), old) for tid in recent[:-1]]
+        unknown = [seed(root / name, old) for name in ("manual.log", "task-stale.notes")]
+        expired = group("task-stale", old)
+        orphan = root / "_tmp" / "task-orphan"
+        orphan.mkdir()
+        seed(orphan / "leftover", old)
+        os.utime(orphan, (old, old))
+        pool._prune_task_logs(force=True)
+        r.check("T11 P0 expire all four managed suffixes and orphan tmp trees",
+                not any(p.exists() for p in expired + [orphan]))
+        overflow = group("task-overflow", now - 3600)
+        newest = [seed(root / f"task-live-{i}.log", now - i) for i in range(120)]
+        pool._prune_task_logs(force=True)
+        r.check("T11 P0 evict group 121 as a unit while retaining 120 newer groups",
+                not any(p.exists() for p in overflow) and all(p.is_file() for p in newest))
+        r.check("T11 P0 retain active, recent and locked logs and temporary contents",
+                held and all((p / "nested.txt" if p.is_dir() else p).is_file() for p in protected), msg)
+        r.check("T11 P0 leave unmanaged log names untouched",
+                all(p.is_file() and p.read_text(encoding="utf-8") == "keep" for p in unknown))
+    finally:
+        pool.locks.force_release("task-locked")
+
+
+def _t11_p0_timeouts(r, pool, ws):
+    from mcp_server import SwarmMcpDispatcher
+    from pool.task_runner import _resolve_task_timeout
+
+    tiers = (_resolve_task_timeout("check", "high"), _resolve_task_timeout("research", is_consult=True),
+             *(_resolve_task_timeout("work", level) for level in ("low", "medium", "high")))
+    r.check("T11 P0 shared check, advisor and worker timeouts", tiers == (60, 180, 420, 660, 900), tiers)
+    # The check must time out before its normal exit. Record the actual default wait without sleeping 110s.
+    with patch.object(pool, "_agy_timeout_sec", 0.8, create=True), \
+            patch.object(Future, "result", autospec=True, side_effect=Future.result) as waited:
+        result = pool.start_task("timeout", "timeout", str(ws), mode="check", preferred_slot_id="agy", wait=True)
+    task = result.get("task", {})
+    r.check("T11 P0 single task uses the 110s default sync cap",
+            waited.called and waited.call_args.kwargs.get("timeout") == 110, waited.call_args)
+    r.check("T11 P0 Agy timeout fails the task with a diagnostic",
+            result.get("ok") is False and task.get("engine") == "agy" and task.get("status") == "failed"
+            and "超时" in task.get("error", ""), result)
+    pid = pool.data_dir / "check.pid"
+    r.check("T11 P0 Agy timeout reaps the real stub", pid.is_file() and
+            _process_exited(int(pid.read_text(encoding="utf-8"))) and task.get("task_id") not in pool._running_procs)
+
+    dispatcher = SwarmMcpDispatcher(pool)
+    consult = dict(title="UI", prompt="UI/UX review", mode="consult", gate="auto_judge", slot_id="agy")
+    with patch.object(pool, "_sync_wait_cap_sec", 0.4, create=True):
+        reply = dispatcher.call_tool("dispatch_swarm_tasks", dict(workspace_dir=str(ws), tasks=[consult], wait=True))
+    res = reply["structuredContent"]
+    tid = res.get("task_id")
+    r.check("T11 P0 slow single advisor returns a live async task",
+            not reply["isError"] and res.get("ok") is True and res.get("still_running") is True and
+            res.get("async") is True and tid and res["task"]["task_id"] == tid and
+            res["task"]["status"] == "running" and res["running_task_ids"] == [tid], res)
+    if not tid:
+        return
+    budget = pool.tribody.get_gate_budget(project=str(ws))
+    r.check("T11 P0 sync cap preserves the exact advisor event",
+            budget["used"] == 1 and budget["recent"] == [res["gate"]["record"]], budget)
+    final = until(lambda: pool.get_tasks_status([tid])["tasks"][0], lambda item: item["finished_at"], timeout=3)
+    r.check("T11 P0 async advisor finishes naturally without refund or duplication",
+            final["status"] == "completed" and final["summary"] == "advisor finished" and
+            pool.tribody.get_gate_budget(project=str(ws)) == budget and tid not in pool._running_procs and
+            _process_exited(int((pool.data_dir / "advisor.pid").read_text(encoding="utf-8"))), final)
+
+
+def _t11_p0_cancel(r, pool, ws):
+    from pool import task_runner
+
+    tid = "task-cancel"
+    item = _p0_task(tid, ws, "running", time.time())
+    held, msg, _ = pool.locks.acquire_lock(tid, "blocked", "codex", str(ws), item.owned_paths)
+    if not held:
+        raise RuntimeError(msg)
+    pool.tasks[tid] = item
+    pool._cancel_force_release_grace_sec = 0.3
+    # Stand in for a blocked worker with no finally path. The first tree kill misses a live descendant.
+    proc = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(10)"], cwd=ws)
+    pool._running_procs[tid] = proc
+    attempts = []
+    kill_tree = task_runner._kill_process_tree
+
+    def miss_first(handle):
+        attempts.append(time.monotonic())
+        if len(attempts) > 1:
+            kill_tree(handle)
+
+    try:
+        with patch.object(task_runner, "_kill_process_tree", side_effect=miss_first), \
+                patch.object(pool.locks, "force_release", wraps=pool.locks.force_release) as forced:
+            start = time.monotonic()
+            cancelled = pool.cancel_task(tid)
+            r.check("T11 P0 cancellation keeps the write lock during grace",
+                    cancelled.get("ok") and item.status == "cancelled" and proc.poll() is None and
+                    [lock["task_id"] for lock in pool.locks.list_locks()] == [tid] and not forced.called, cancelled)
+            (ws / item.owned_paths[0]).write_text("late edit", encoding="utf-8")
+            until(pool.locks.list_locks, lambda locks: not locks, timeout=2)
+            until(lambda: pool.get_tasks_status([tid])["tasks"][0],
+                  lambda task: task["changed_files"] and proc.poll() is not None, timeout=1)
+            r.check("T11 P0 timer audits late changes before releasing without force",
+                    pool.locks.list_locks() == [] and item.changed_files == item.owned_paths and
+                    item.boundary_violations == [] and not forced.called, item)
+            r.check("T11 P0 grace expiry retries termination and leaves no process",
+                    len(attempts) == 2 and attempts[1] - start >= 0.28 and
+                    proc.poll() is not None and _process_exited(proc.pid), attempts)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=2)
+        pool._running_procs.pop(tid, None)
+
+
+def _t11_p0_review(r, pool, ws, temp):
+    from codex_pool import discover_codex_binary
+    from mcp_server import SwarmMcpDispatcher
+    from prompt_compiler import compile_review_prompt
+
+    # isolated() runs in temp with CODEX_BIN=python, so "codex exec ..." runs this local script.
+    if Path.cwd() != temp or discover_codex_binary() != sys.executable:
+        raise RuntimeError("Expected isolated Python Codex launcher")
+    (temp / "exec").write_text(r'''import json, os, sys, time
+from pathlib import Path
+
+sys.stdin.read()
+ws = Path(sys.argv[sys.argv.index("-C") + 1])
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+env = {k: os.environ[k] for k in ("TMP", "TEMP", "TMPDIR", "GOTMPDIR")}
+(Path(env["TMP"]) / "probe").write_text("temporary")
+(ws / "owned.py").write_text("worker")
+deadline = time.monotonic() + 2
+while not (ws / "sibling.py").exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+out.write_text(json.dumps(dict(env=env, pid=os.getpid(), argv=sys.argv)), encoding="utf-8")
+''', encoding="utf-8")
+
+    pool._windows_sandbox_probe_override = False
+    held, msg, _ = pool.locks.acquire_lock("sibling", "B", "codex", str(ws), ["sibling.py"])
+    if not held:
+        raise RuntimeError(msg)
+    try:
+        with patch("pool.task_runner.platform") as platform:
+            platform.system.return_value = "Windows"
+            result = pool.start_task("worker A", "write owned.py", str(ws), mode="work",
+                                     owned_paths=["owned.py"], wait=False)
+        tid = result.get("task_id")
+        if not tid:
+            raise RuntimeError(f"Stub dispatch failed: {result}")
+        # Worker A holds its own lock and waits for B's edit before it exits.
+        (ws / "sibling.py").write_text("sibling", encoding="utf-8")
+        task = until(lambda: pool.get_tasks_status([tid])["tasks"][0],
+                     lambda item: item["finished_at"] and tid not in pool._running_procs, timeout=3)
+        r.check("T11 P0 sibling edit is audited separately from worker A",
+                task["status"] == "completed" and task["changed_files"] == ["owned.py"] and
+                task["boundary_violations"] == [] and task["sibling_touched"] == ["sibling.py"], task)
+    finally:
+        pool.locks.audit_and_release("sibling")
+
+    probe = json.loads(task["summary"])
+    r.check("T11 P0 sandbox bypass visible on dispatch, task and actual CLI",
+            result.get("ok") is True and result.get("sandbox_bypassed") is True and
+            task.get("sandbox_bypassed") is True and "--dangerously-bypass-approvals-and-sandbox" in probe["argv"],
+            (result, task))
+    tmp = pool.logs_root / "_tmp" / tid
+    r.check("T11 P0 all child temp variables isolated and directory removed on exit",
+            probe["env"] == dict.fromkeys(("TMP", "TEMP", "TMPDIR", "GOTMPDIR"), str(tmp)) and
+            _process_exited(probe["pid"]) and not tmp.exists(), probe)
+
+    def notices(prompt):
+        return ("<sandbox_risk_notice>" in prompt and "sandbox_bypassed=True" in prompt and tid in prompt and
+                "<sibling_overlap_notice>" in prompt and "sibling.py" in prompt)
+
+    prompt = compile_review_prompt(str(ws), **pool._review_context(str(ws)))
+    r.check("T11 P0 review compiler names bypassed worker and sibling change", notices(prompt), prompt)
+    reply = SwarmMcpDispatcher(pool).call_tool("codex_review_changes", {"workspace_dir": str(ws)})
+    review = reply["structuredContent"]
+    r.check("T11 P0 MCP review surfaces both notices and bypass metadata",
+            not reply["isError"] and review.get("sandbox_bypassed") is True and
+            review.get("sandbox_bypassed_tasks") == [f"{tid} (worker A)"] and
+            notices(review.get("compiled_subagent_prompt", "")), review)
+
+
+def _t11_p0_hardening(r, temp):
+    from codex_pool import CodexSwarmPool
+
+    ws = temp / "p0-work"
+    (ws / "docs").mkdir(parents=True)
+    (ws / "docs/STATE.md").write_text("# P0 workspace\n" + "Verified isolated project facts.\n" * 8,
+                                      encoding="utf-8")
+    pool = CodexSwarmPool(data_dir=temp / "p0-data")
+    stub = pool.data_dir / "agy.py"
+    stub.write_text(r'''import json, os, sys, time
+from pathlib import Path
+
+advisor = "claude-opus-5-5-high" in sys.argv
+Path(__file__).with_name("advisor.pid" if advisor else "check.pid").write_text(str(os.getpid()))
+time.sleep(0.8 if advisor else 6)
+print(json.dumps({"status": "SUCCESS", "response": "advisor finished" if advisor else "unexpected exit"}))
+''', encoding="utf-8")
+    pool.settings.update(advisor_slot_id="agy", advisor_model="claude-opus-5-5-high")
+    with patch.dict(os.environ, {"SWARM_AGY_BIN": str(stub)}), pool._executor:
+        r.run("T11 P0 advisor gates", _t11_p0_gates, pool)
+        with patch.dict(pool.tasks, clear=True):
+            r.run("T11 P0 retention", _t11_p0_retention, pool, ws)
+        r.run("T11 P0 territory", _t11_p0_territory, pool, ws)
+        r.run("T11 P0 timeouts", _t11_p0_timeouts, pool, ws)
+        r.run("T11 P0 cancellation", _t11_p0_cancel, pool, ws)
+        r.run("T11 P0 review", _t11_p0_review, pool, ws, temp)
+
+
 def t11(r, temp):
     from codex_pool import CodexSwarmPool, discover_codex_binary
 
@@ -1686,6 +2044,7 @@ def t11(r, temp):
         _t11_workers(r, pool, ws, log)
         _t11_research(r, pool, temp / "codex-research", log)
         _t11_transcript(r, pool, ws)
+    _t11_p0_hardening(r, temp)
     r.metrics["t11_ms"] = elapsed_ms(start)
 
 

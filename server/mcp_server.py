@@ -430,6 +430,17 @@ class SwarmMcpDispatcher:
             res = self.pool.start_task(title="IQC 改动终审", prompt=str(args.get("extra_requirements") or ""),
                 workspace_dir=str(workspace), mode="review", owned_paths=[],
                 state_doc_path=str(args.get("state_doc_path") or "docs/STATE.md"), changed_files=cf_list, wait=True)
+            if isinstance(res, dict) and "sandbox_bypassed_tasks" not in res:
+                with self.pool._mutex:
+                    bypassed = [
+                        t for t in self.pool.tasks.values()
+                        if t.workspace_dir == workspace_str and t.mode in ("work", "resume")
+                        and getattr(t, "sandbox_bypassed", False)
+                    ]
+                    if bypassed:
+                        bypassed.sort(key=lambda t: t.created_at, reverse=True)
+                        res["sandbox_bypassed"] = True
+                        res["sandbox_bypassed_tasks"] = [f"{t.task_id} ({t.title})" for t in bypassed[:10]]
             return self._tool_result(json.dumps(res, ensure_ascii=False, indent=2), res, is_error=not res.get("ok", False))
 
         if name == "manage_territory_lock":
@@ -447,6 +458,7 @@ class SwarmMcpDispatcher:
                         task = self.pool.tasks[tid]
                         task.changed_files = list(res.get("changed_files", []))
                         task.boundary_violations = list(res.get("boundary_violations", []))
+                        task.sibling_touched = list(res.get("sibling_touched", []))
                         task.status = "boundary_violation" if task.boundary_violations else "completed"
                         task.finished_at = __import__("time").time()
                         self.pool._save_state()
@@ -558,6 +570,7 @@ class SwarmMcpDispatcher:
                 override=bool(args.get("override", False)),
                 advisor_pct=claude_pct,
                 project=str(args.get("workspace_dir") or self.pool.settings.get("active_workspace_dir") or ""),
+                max_calls=self.pool.settings.get("advisor_max_calls_per_5h", 3),
             )
         if action == "consult_advisor":
             return self.pool.consult_advisor(

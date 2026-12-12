@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import ExitStack
@@ -47,6 +50,11 @@ from state_manager import (
 )
 from territory_lock import resolve_workspace_directory
 
+_AGY_CONSULT_TIMEOUT_SEC = 180.0
+_WINDOWS_SANDBOX_PROBE_CACHE: Dict[Tuple[str, str], bool] = {}
+_WINDOWS_VERSION_FAILURE_UNTIL: Dict[Tuple[str, int], float] = {}
+_WINDOWS_SANDBOX_PROBE_LOCK = threading.Lock()
+
 _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TOML_MCP_HEADER_RE = re.compile(r"^\s*\[mcp_servers\.([^\.\]]+)\]\s*$")
 _GATEWAY_ERROR_LINE_RE = re.compile(
@@ -70,14 +78,25 @@ class _IrreversibleStreamError(RuntimeError):
     pass
 
 
-def _resolve_codex_timeout(mode: str, complexity: str = "medium") -> float:
+def _resolve_task_timeout(mode: str, complexity: str = "medium", is_consult: bool = False) -> float:
     if mode == "check":
         return 60.0
+    if is_consult:
+        return _AGY_CONSULT_TIMEOUT_SEC
     if complexity == "low":
         return 420.0
     if complexity == "high":
         return 900.0
     return 660.0
+
+
+def _resolve_codex_timeout(mode: str, complexity: str = "medium") -> float:
+    return _resolve_task_timeout(mode, complexity)
+
+
+def _task_tmp_env(task_tmp_dir: Path) -> Dict[str, str]:
+    task_tmp_dir.mkdir(parents=True, exist_ok=True)
+    return dict.fromkeys(("TMP", "TEMP", "TMPDIR", "GOTMPDIR"), str(task_tmp_dir))
 
 
 def _is_explicit_gateway_failure(
@@ -182,6 +201,8 @@ def _wait_subprocess_with_hang_guard(
     total_timeout: float = 900.0,
     hang_idle_seconds: float = 18.0,
     poll_interval: float = 0.5,
+    enable_stream_abort: bool = True,
+    enable_hang_guard: bool = True,
 ) -> int:
     """Poll `proc` in small increments so Windows grandchild processes holding inherited
     stdout/stderr handles cannot stall a completed worker until the total timeout.
@@ -190,8 +211,9 @@ def _wait_subprocess_with_hang_guard(
     """
     start_ts = time.monotonic()
     last_activity = start_ts
-    last_err_sig = _file_stat_sig(err_file)
-    last_out_sig = _file_stat_sig(out_file) if out_file is not None else None
+    watch_stderr = enable_stream_abort or enable_hang_guard
+    last_err_sig = _file_stat_sig(err_file) if watch_stderr else None
+    last_out_sig = _file_stat_sig(out_file) if enable_hang_guard and out_file is not None else None
     err_offset = 0
     line_buf = b""
 
@@ -205,12 +227,12 @@ def _wait_subprocess_with_hang_guard(
             _kill_and_wait(proc)
             return -1
 
-        cur_err_sig = _file_stat_sig(err_file)
+        cur_err_sig = _file_stat_sig(err_file) if watch_stderr else None
         if cur_err_sig != last_err_sig:
             last_err_sig = cur_err_sig
             last_activity = now
 
-        if cur_err_sig is not None and cur_err_sig[0] > err_offset:
+        if enable_stream_abort and cur_err_sig is not None and cur_err_sig[0] > err_offset:
             try:
                 with err_file.open("rb") as log:
                     log.seek(err_offset)
@@ -233,13 +255,14 @@ def _wait_subprocess_with_hang_guard(
                         _kill_and_wait(proc)
                         raise _IrreversibleStreamError(line)
 
-        cur_out_sig = _file_stat_sig(out_file) if out_file is not None else None
+        cur_out_sig = _file_stat_sig(out_file) if enable_hang_guard and out_file is not None else None
         if cur_out_sig != last_out_sig:
             last_out_sig = cur_out_sig
             last_activity = now
 
         if (
-            out_file is not None
+            enable_hang_guard
+            and out_file is not None
             and cur_out_sig is not None
             and cur_out_sig[0] > 0
             and (now - last_activity) >= hang_idle_seconds
@@ -498,6 +521,107 @@ class TaskRunnerMixin:
             "（可在控制台『账本与监控』点击「扫描代码生成账本」，或在『调度策略』临时关闭「开工前强制校验 STATE.md」）。"
         )
 
+    def _probe_windows_codex_workspace_write(self, codex_bin: str) -> bool:
+        if platform.system() != "Windows":
+            return True
+        override = getattr(self, "_windows_sandbox_probe_override", None)
+        if override is not None:
+            return bool(override)
+        # A script wrapper can leave a child holding the captured pipes after timeout.
+        if not codex_bin.lower().endswith(".exe"):
+            return False
+
+        options = dict(stdin=subprocess.DEVNULL, capture_output=True, timeout=10, text=True,
+                       encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        sig = _file_stat_sig(Path(codex_bin))
+        version_key = (codex_bin, sig[1] if sig else -1)
+        with _WINDOWS_SANDBOX_PROBE_LOCK:
+            if time.monotonic() < _WINDOWS_VERSION_FAILURE_UNTIL.get(version_key, 0.0):
+                return False
+            _WINDOWS_VERSION_FAILURE_UNTIL.pop(version_key, None)
+            try:
+                version = subprocess.run([codex_bin, "--version"], **options)
+                ver = (version.stdout or version.stderr or "").strip() if version.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                ver = ""
+            if not ver:
+                _WINDOWS_VERSION_FAILURE_UNTIL[version_key] = time.monotonic() + 30.0
+                return False
+            key = (codex_bin, ver)
+            if key in _WINDOWS_SANDBOX_PROBE_CACHE:
+                return _WINDOWS_SANDBOX_PROBE_CACHE[key]
+            supported = False
+            try:
+                with tempfile.TemporaryDirectory(prefix="codex_sbx_probe_") as tmp:
+                    ws = Path(tmp) / "ws"
+                    ws.mkdir()
+                    # Keep the writable temp roots inside ws, away from the outside canary.
+                    env = {**os.environ, **_task_tmp_env(ws)}
+                    cmd = [
+                        codex_bin, "sandbox", "-c", 'sandbox_mode="workspace-write"',
+                        "-c", 'windows.sandbox="unelevated"', "--", sys.executable, "-c",
+                    ]
+                    inside = ws / "inside.txt"
+                    outside = ws.parent / "outside.txt"
+                    write = f"from pathlib import Path\nPath({str(inside)!r}).write_text('ok')"
+                    inner = subprocess.run(cmd + [write], cwd=ws, env=env, **options)
+                    # A CLI failure alone does not establish that the sandbox denied the write.
+                    check_denied = (
+                        "from pathlib import Path\ntry:\n"
+                        f"    Path({str(outside)!r}).write_text('ok')\n"
+                        "except PermissionError:\n    print('outside-denied')"
+                    )
+                    outer = subprocess.run(cmd + [check_denied], cwd=ws, env=env, **options)
+                    supported = (
+                        inner.returncode == 0 and inside.is_file()
+                        and outer.returncode == 0 and "outside-denied" in outer.stdout
+                        and not outside.exists()
+                    )
+            except (OSError, subprocess.SubprocessError):
+                supported = False
+            _WINDOWS_SANDBOX_PROBE_CACHE[key] = supported
+            return supported
+
+    def _uses_windows_sandbox_bypass(self, codex_bin: str, mode: str) -> bool:
+        return (
+            platform.system() == "Windows" and mode in ("work", "resume")
+            and not self._probe_windows_codex_workspace_write(codex_bin)
+        )
+
+    def _review_context(self, workspace_dir: str) -> Dict[str, List[str]]:
+        with self._mutex:
+            recent = sorted(
+                (t for t in self.tasks.values() if t.mode in ("work", "resume")
+                 and os.path.normcase(t.workspace_dir) == os.path.normcase(workspace_dir)),
+                key=lambda t: t.created_at, reverse=True,
+            )
+            return {
+                "sandbox_bypassed_tasks": [f"{t.task_id} ({t.title})" for t in recent if t.sandbox_bypassed][:10],
+                "sibling_touched_files": sorted({path for t in recent for path in t.sibling_touched}),
+            }
+
+    def _wait_single_future(
+        self, task_id: str, future, route_reason: str, extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        wait_cap = float(getattr(self, "_sync_wait_cap_sec", 110.0))
+        timed_out = False
+        try:
+            future.result(timeout=wait_cap)
+        except concurrent.futures.TimeoutError:
+            timed_out = True
+        with self._mutex:
+            done_item = asdict(self.tasks[task_id])
+        result = {"ok": done_item["status"] == "completed", "route_reason": route_reason,
+                  "task": done_item, **(extra or {})}
+        if timed_out:
+            result.update({
+                "ok": True, "still_running": True, "async": True, "task_id": task_id,
+                "running_task_ids": [task_id], "status": done_item.get("status", "running"),
+            })
+        if done_item.get("sandbox_bypassed"):
+            result["sandbox_bypassed"] = True
+        return result
+
     def start_task(
         self,
         title: str,
@@ -562,6 +686,10 @@ class TaskRunnerMixin:
         split_warnings = self._collect_split_warnings(ws_dir, owned_list, complexity, mode)
 
         def _with_warnings(res: Dict[str, Any]) -> Dict[str, Any]:
+            if mode == "review":
+                bypassed = self._review_context(ws_dir)["sandbox_bypassed_tasks"]
+                if bypassed:
+                    res.update(sandbox_bypassed=True, sandbox_bypassed_tasks=bypassed)
             if split_warnings and (res.get("ok") or "task" in res or "task_id" in res):
                 res = dict(res)
                 res["split_warnings"] = list(split_warnings)
@@ -614,7 +742,10 @@ class TaskRunnerMixin:
             elif mode == "check":
                 compiled = "只回复这一句: GPT 已接通"
             else:
-                compiled = compile_review_prompt(ws_dir, prompt, state_doc_path, changed_files=changed_files)
+                compiled = compile_review_prompt(
+                    ws_dir, prompt, state_doc_path, changed_files=changed_files,
+                    **(self._review_context(ws_dir) if mode == "review" else {}),
+                )
             native_model_slug = "inherit"
             if review_via_gemini:
                 rm = str(self.settings.get("review_model") or "gemini-inherit")
@@ -762,11 +893,13 @@ class TaskRunnerMixin:
             tier = str(self.settings.get("service_tier", "fast"))
             effort = self._resolve_reasoning_effort(mode=mode, complexity=complexity)
 
+            sandbox_bypassed = self._uses_windows_sandbox_bypass(codex_bin, mode)
             task_item = SwarmTaskItem(
                 task_id=task_id,
                 title=title,
                 mode=mode,
                 engine="codex",
+                sandbox_bypassed=sandbox_bypassed,
                 slot_id=slot.slot_id,
                 slot_label=f"{slot.display_name} ({slot.email or slot.slot_id})",
                 model=chosen_model,
@@ -811,14 +944,12 @@ class TaskRunnerMixin:
                             self._save_state()
 
         if wait:
-            fut.result()
-            with self._mutex:
-                done_item = asdict(self.tasks[task_id])
-            return _with_warnings({"ok": done_item["status"] == "completed", "route_reason": route_reason, "task": done_item})
+            return _with_warnings(self._wait_single_future(task_id, fut, route_reason))
 
         return _with_warnings({
             "ok": True,
             "async": True,
+            **({"sandbox_bypassed": True} if sandbox_bypassed else {}),
             "task_id": task_id,
             "slot_id": slot.slot_id,
             "slot_label": task_item.slot_label,
@@ -886,11 +1017,12 @@ class TaskRunnerMixin:
         with self._mutex:
             must_consult_projects = list(self.settings.get("must_consult_projects") or [])
             auto_advisor_enabled = bool(self.settings.get("auto_advisor_enabled", True))
+            max_calls = self.settings.get("advisor_max_calls_per_5h", 3)
             configured_model = str(self.settings.get("advisor_model") or "")
             configured_slot = str(self.settings.get("advisor_slot_id") or "")
             service_tier = str(self.settings.get("service_tier", "fast"))
 
-        routing = self.tribody.evaluate_routing(None, None, None, must_consult_projects, ws_dir)
+        routing = self.tribody.evaluate_routing(None, None, None, must_consult_projects, ws_dir, max_calls=max_calls)
         effective_override = bool(override) or bool(routing.get("must_consult"))
 
         assessment: Optional[Dict[str, Any]] = None
@@ -965,6 +1097,7 @@ class TaskRunnerMixin:
             override=effective_override,
             advisor_pct=claude_pct,
             project=ws_dir,
+            max_calls=max_calls,
         )
         if not gate_res.get("ok"):
             return {
@@ -975,6 +1108,7 @@ class TaskRunnerMixin:
                 "message": f"自动顾问触发防烧保护（{gate_res.get('error')}），已跳过顾问请示，由总指挥继续常规推进。",
             }
 
+        reserved_event_id = str((gate_res.get("record") or {}).get("event_id") or "")
         if "## 关口类型" in prompt or "# 稀缺顾问关口简报" in prompt:
             brief = prompt
         else:
@@ -1012,8 +1146,12 @@ class TaskRunnerMixin:
                     wait=wait,
                     shared_baseline=None,
                     raw_prompt_passthrough=True,
+                    timeout_override=_AGY_CONSULT_TIMEOUT_SEC,
                 )
             )
+            # A failed synchronous run has a task snapshot but no top-level task_id.
+            if not res.get("ok") and not res.get("task_id") and not res.get("task"):
+                self.tribody.release_gate_reservation(reserved_event_id)
             res.update(extra)
             return res
 
@@ -1066,20 +1204,13 @@ class TaskRunnerMixin:
                 task_item.status = "failed"
                 task_item.error = str(exc)
                 task_item.finished_at = time.time()
+                self.tribody.release_gate_reservation(reserved_event_id)
                 self._save_state()
                 return {"ok": False, "error": task_item.error, **extra}
 
         route_reason = f"使用顾问槽位 {slot.display_name} ({slot.slot_id})"
         if wait:
-            fut.result()
-            with self._mutex:
-                done_item = asdict(self.tasks[task_id])
-            return {
-                "ok": done_item["status"] == "completed",
-                "route_reason": route_reason,
-                "task": done_item,
-                **extra,
-            }
+            return self._wait_single_future(task_id, fut, route_reason, extra)
         return {
             "ok": True,
             "async": True,
@@ -1097,6 +1228,7 @@ class TaskRunnerMixin:
         complexity: str, changed_files: Optional[List[str]], wait: bool,
         shared_baseline: Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]],
         raw_prompt_passthrough: bool = False,
+        timeout_override: Optional[float] = None,
     ) -> Dict[str, Any]:
         agy_bin = discover_agy_binary()
         if not agy_bin:
@@ -1127,9 +1259,11 @@ class TaskRunnerMixin:
                 future = self._executor.submit(
                     self._run_agy_subprocess, agy_bin, task_item, prompt, acceptance_criteria,
                     resume_session_id, changed_files, raw_prompt_passthrough=raw_prompt_passthrough,
+                    complexity=complexity, timeout_override=timeout_override,
                 )
             except Exception as exc:
-                self.locks.force_release(task_id)
+                if mode in ("work", "resume"):
+                    self.locks.force_release(task_id)
                 task_item.status = "failed"
                 task_item.error = str(exc)
                 task_item.finished_at = time.time()
@@ -1137,27 +1271,48 @@ class TaskRunnerMixin:
                 return {"ok": False, "error": task_item.error}
         route_reason = "使用官方 Antigravity CLI 通道"
         if wait:
-            future.result()
-            with self._mutex:
-                done_item = asdict(task_item)
-            return {"ok": done_item["status"] == "completed", "route_reason": route_reason, "task": done_item}
+            return self._wait_single_future(task_id, future, route_reason)
         return {
             "ok": True, "async": True, "task_id": task_id, "slot_id": "agy",
             "slot_label": task_item.slot_label, "route_reason": route_reason, "status": "running",
         }
 
+    def _audit_write_task(
+        self, task_item: SwarmTaskItem, proc: Optional[subprocess.Popen],
+    ) -> Dict[str, Any]:
+        if proc is not None and proc.poll() is None:
+            _kill_and_wait(proc)
+        audit = self.locks.audit_and_release(task_item.task_id)
+        # The worker and cancellation timer can race. Only the lock owner has an audit.
+        if audit.get("found"):
+            with self._mutex:
+                task_item.changed_files = list(audit.get("changed_files", []))
+                task_item.boundary_violations = list(audit.get("boundary_violations", []))
+                task_item.sibling_touched = list(audit.get("sibling_touched", []))
+        return audit
+
     def _run_agy_subprocess(
         self, agy_bin: str, task_item: SwarmTaskItem, raw_prompt: str, acceptance_criteria: str,
         resume_session_id: str, changed_files: Optional[List[str]],
         raw_prompt_passthrough: bool = False,
+        complexity: str = "medium", timeout_override: Optional[float] = None,
     ) -> None:
         task_id = task_item.task_id
         mode = task_item.mode
+        proc = None
+        task_tmp_dir = self.logs_root / "_tmp" / task_id
         stdout_path = self.logs_root / f"{task_id}.stdout.json"
         stderr_path = Path(task_item.log_path)
         work_cwd = task_item.workspace_dir
         status, error = "completed", ""
         try:
+            override_timeout = getattr(self, "_agy_timeout_sec", None)
+            if override_timeout is None:
+                override_timeout = timeout_override
+            timeout_val = (
+                float(override_timeout) if override_timeout is not None
+                else _resolve_task_timeout(mode, complexity)
+            )
             with ExitStack() as cleanup:
                 if raw_prompt_passthrough:
                     final_prompt = raw_prompt
@@ -1170,6 +1325,7 @@ class TaskRunnerMixin:
                 elif mode == "review":
                     final_prompt = compile_review_prompt(
                         work_cwd, raw_prompt, task_item.state_doc_path, changed_files=changed_files,
+                        **self._review_context(work_cwd),
                     )
                 elif mode == "research":
                     final_prompt = raw_prompt.strip() + _RESEARCH_SUFFIX
@@ -1189,23 +1345,23 @@ class TaskRunnerMixin:
                 flags = 0
                 if os.name == "nt":
                     flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                env = {**build_agy_env(), **_task_tmp_env(task_tmp_dir)}
                 with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
                     with self._mutex:
                         if task_item.status == "cancelled":
                             return
                         proc = subprocess.Popen(
-                            cmd, cwd=work_cwd, env=build_agy_env(), creationflags=flags,
+                            cmd, cwd=work_cwd, env=env, creationflags=flags,
                             stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                         )
                         self._running_procs[task_id] = proc
                     try:
-                        rc = proc.wait(timeout=900)
+                        rc = _wait_subprocess_with_hang_guard(
+                            proc=proc, out_file=None, err_file=stderr_path, task_item=task_item,
+                            total_timeout=timeout_val, enable_stream_abort=False, enable_hang_guard=False,
+                        )
                     except subprocess.TimeoutExpired:
-                        _kill_process_tree(proc)
-                        if proc.poll() is None:
-                            proc.kill()
-                        proc.wait()
-                        raise TimeoutError("官方 agy CLI 执行超时（900 秒）")
+                        raise TimeoutError(f"官方 agy CLI 执行超时（{int(timeout_val)} 秒）")
 
                 stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
                 stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
@@ -1235,9 +1391,7 @@ class TaskRunnerMixin:
         finally:
             try:
                 if mode in ("work", "resume"):
-                    audit = self.locks.audit_and_release(task_id)
-                    task_item.changed_files = list(audit.get("changed_files", []))
-                    task_item.boundary_violations = list(audit.get("boundary_violations", []))
+                    audit = self._audit_write_task(task_item, proc)
                     if task_item.boundary_violations:
                         status = "boundary_violation"
                         error = f"检测到越界修改领地外文件：{', '.join(task_item.boundary_violations)}"
@@ -1250,6 +1404,7 @@ class TaskRunnerMixin:
                 status, error = "failed", f"领地审计或解锁失败：{exc}"
                 self.locks.force_release(task_id)
             finally:
+                shutil.rmtree(task_tmp_dir, ignore_errors=True)
                 with self._mutex:
                     self._running_procs.pop(task_id, None)
                     if task_item.status != "cancelled":
@@ -1300,6 +1455,7 @@ class TaskRunnerMixin:
         gate_res = self.tribody.reserve_gate(
             event_id=event_id, gate=effective_gate, reason=user_goal[:120], override=bool(override),
             advisor_pct=claude_pct, project=ws,
+            max_calls=self.settings.get("advisor_max_calls_per_5h", 3),
         )
         if not gate_res.get("ok"):
             return gate_res
@@ -1313,8 +1469,10 @@ class TaskRunnerMixin:
             ws_dir=ws, mode="research", chosen_model=chosen_model, owned_list=[],
             state_doc_path="docs/STATE.md", acceptance_criteria="", resume_session_id="",
             complexity="medium", changed_files=None, wait=False, shared_baseline=None,
-            raw_prompt_passthrough=True,
+            raw_prompt_passthrough=True, timeout_override=_AGY_CONSULT_TIMEOUT_SEC,
         )
+        if not res.get("ok") and not res.get("task_id") and not res.get("task"):
+            self.tribody.release_gate_reservation(str((gate_res.get("record") or {}).get("event_id") or ""))
         ok_msg = (f"{assessment['reason']} 已派发顾问把关" if assessment else "已向顾问模型派发关口简报")
         return {"ok": res.get("ok", False), "executed": True, "brief": brief, "gate": gate_res,
                 "resolved_gate": effective_gate, "assessment": assessment,
@@ -1333,6 +1491,8 @@ class TaskRunnerMixin:
         complexity: str = "medium",
     ) -> None:
         temp_work_cwd: Optional[str] = None
+        task_tmp_dir = self.logs_root / "_tmp" / task_item.task_id
+        proc = None
         lock_handled = False
 
         try:
@@ -1357,6 +1517,7 @@ class TaskRunnerMixin:
                     raw_prompt,
                     task_item.state_doc_path,
                     changed_files=review_changed_files,
+                    **self._review_context(task_item.workspace_dir),
                 )
                 sandbox_mode = "read-only"
                 work_cwd = task_item.workspace_dir
@@ -1395,29 +1556,24 @@ class TaskRunnerMixin:
                 elif task_item.service_tier == "ultrafast":
                     cmd.extend(["-c", 'service_tier="ultrafast"'])
 
-            if is_resume:
-                if sandbox_mode == "workspace-write" and platform.system() == "Windows":
-                    cmd.append("--dangerously-bypass-approvals-and-sandbox")
-                else:
-                    cmd.extend(["-c", 'approval_policy="never"', "-c", f'sandbox_mode="{sandbox_mode}"'])
-                    if platform.system() == "Windows":
-                        cmd.extend(["-c", 'windows.sandbox="unelevated"'])
-                cmd.extend(["--skip-git-repo-check", "-o", str(out_file), "-"])
-            elif sandbox_mode == "workspace-write" and platform.system() == "Windows":
-                # On Windows, codex-cli's built-in sandbox falls back to read-only unless bypassed;
-                # file boundaries remain strictly enforced by TerritoryLockManager audit.
-                cmd.extend(["--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", "-C", work_cwd, "-o", str(out_file), "-"])
+            if sandbox_mode == "workspace-write" and task_item.sandbox_bypassed:
+                cmd.append("--dangerously-bypass-approvals-and-sandbox")
             else:
                 cmd.extend(["-c", 'approval_policy="never"'])
                 if platform.system() == "Windows":
-                    # Avoid triggering interactive elevated Windows sandbox setup prompts
-                    # inside headless `codex exec` workers when user config has sandbox="elevated".
                     cmd.extend(["-c", 'windows.sandbox="unelevated"'])
-                cmd.extend(["-s", sandbox_mode, "--skip-git-repo-check", "-C", work_cwd, "-o", str(out_file), "-"])
+                if is_resume or (sandbox_mode == "workspace-write" and platform.system() == "Windows"):
+                    cmd.extend(["-c", f'sandbox_mode="{sandbox_mode}"'])
+                else:
+                    cmd.extend(["-s", sandbox_mode])
+            cmd.append("--skip-git-repo-check")
+            if not is_resume:
+                cmd.extend(["-C", work_cwd])
+            cmd.extend(["-o", str(out_file), "-"])
 
             popen_kwargs: Dict[str, Any] = {
                 "cwd": work_cwd if is_resume else None,
-                "env": {**self._slot_env(slot), "PYTHONUTF8": "1"},
+                "env": {**self._slot_env(slot), "PYTHONUTF8": "1", **_task_tmp_env(task_tmp_dir)},
                 "stdin": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
                 "text": True,
@@ -1433,15 +1589,17 @@ class TaskRunnerMixin:
             override_timeout = getattr(self, "_codex_timeout_sec", None)
             timeout_val = (
                 float(override_timeout) if override_timeout is not None
-                else _resolve_codex_timeout(task_item.mode, complexity)
+                else _resolve_task_timeout(task_item.mode, complexity, is_consult=raw_prompt_passthrough)
             )
             hang_idle_seconds = float(getattr(self, "_codex_hang_idle_sec", 18.0))
             timed_out = False
             stream_aborted = False
             stream_error = ""
             with err_file.open("w", encoding="utf-8") as ef:
-                proc = subprocess.Popen(cmd, stdout=ef, **popen_kwargs)
                 with self._mutex:
+                    if task_item.status == "cancelled":
+                        return
+                    proc = subprocess.Popen(cmd, stdout=ef, **popen_kwargs)
                     self._running_procs[task_item.task_id] = proc
                 if proc.stdin is not None:
                     try:
@@ -1491,15 +1649,16 @@ class TaskRunnerMixin:
             task_item.in_tokens = est_in
             task_item.out_tokens = est_out
 
+            if task_item.status == "cancelled":
+                return  # The finally block owns the exit check and audit on cancellation.
+
             # Audit territory lock on write tasks
             audit_degraded = False
             audit_warning = ""
             lock_handled = True
             if task_item.mode in ("work", "resume"):
                 try:
-                    audit = self.locks.audit_and_release(task_item.task_id)
-                    task_item.changed_files = list(audit.get("changed_files", []))
-                    task_item.boundary_violations = list(audit.get("boundary_violations", []))
+                    audit = self._audit_write_task(task_item, proc)
                     audit_degraded = bool(audit.get("audit_degraded", False))
                     audit_warning = str(audit.get("audit_warning") or "")
                 except Exception as audit_exc:
@@ -1548,9 +1707,16 @@ class TaskRunnerMixin:
             if task_item.status != "cancelled":
                 task_item.status = "failed"
                 task_item.error = str(exc)
-            if not lock_handled:
-                self.locks.force_release(task_item.task_id)
         finally:
+            if not lock_handled and task_item.mode in ("work", "resume"):
+                try:
+                    self._audit_write_task(task_item, proc)
+                except Exception:
+                    try:
+                        self.locks.force_release(task_item.task_id)
+                    except Exception as release_exc:
+                        task_item.error += f"，强制解锁失败：{release_exc}"
+            shutil.rmtree(task_tmp_dir, ignore_errors=True)
             if temp_work_cwd:
                 shutil.rmtree(temp_work_cwd, ignore_errors=True)
             task_item.finished_at = time.time()
@@ -1667,6 +1833,8 @@ class TaskRunnerMixin:
             "wait_command": wait_cmd,
             "wait_any_command": wait_any_cmd,
         }
+        if any(res.get("sandbox_bypassed") for res in results):
+            dispatch_metadata["sandbox_bypassed"] = True
         batch_split_warnings: List[str] = []
         for idx, res in enumerate(results, start=1):
             title_tag = str(tasks[idx - 1].get("title") or f"任务#{idx}").strip()
@@ -1789,14 +1957,35 @@ class TaskRunnerMixin:
             if item:
                 item.status = "cancelled"
                 item.error = "已由用户在控制台手动终止"
-        if proc:
+        if proc is None:
+            self.locks.force_release(task_id)
+        else:
+            if item and item.mode in ("work", "resume"):
+                def _fallback_release() -> None:
+                    if not any(lock.get("task_id") == task_id for lock in self.locks.list_locks()):
+                        return
+                    try:
+                        _kill_process_tree(proc)
+                    except Exception:
+                        pass
+                    try:
+                        audit = self._audit_write_task(item, None)
+                    except Exception:
+                        audit = {}
+                    if not audit.get("released") and any(
+                        lock.get("task_id") == task_id for lock in self.locks.list_locks()
+                    ):
+                        self.locks.force_release(task_id)
+                    self._save_state()
+
+                grace = float(getattr(self, "_cancel_force_release_grace_sec", 30.0))
+                timer = threading.Timer(grace, _fallback_release)
+                timer.daemon = True
+                timer.start()
             try:
                 _kill_process_tree(proc)
             except Exception:
                 pass
-        # Agy owns its lock through process exit and the worker's final audit.
-        if not item or item.engine != "agy":
-            self.locks.force_release(task_id)
         self._save_state()
         return {"ok": True, "task_id": task_id}
 

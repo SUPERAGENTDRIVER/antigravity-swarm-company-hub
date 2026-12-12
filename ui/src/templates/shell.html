@@ -351,10 +351,14 @@
     <section id="advisorGateCard" class="card">
       <div class="card-head">
         <h2 class="card-title">稀缺顾问（Claude）三关口保护与简报请示</h2>
-        <span id="advisorGateStatus" class="pill">关口余 --/3 (5h)</span>
+        <span id="advisorGateStatus" class="pill">已调用 -- 次 · 额度待同步</span>
       </div>
       <label class="chk-item"><input type="checkbox" role="switch" id="autoAdvisorChk" checked data-write-action /><span>开启自动顾问把关（总指挥遇到 3 类关键关口时自动请顾问）</span></label>
       <div id="advisorAutoStatus" class="card-meta" style="margin:6px 0 8px;">正在同步自动顾问状态...</div>
+      <label style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <span class="field-label">每项目 5h 调用上限（次）</span>
+        <input id="advisorMaxCallsInput" type="number" min="1" max="50" step="1" value="3" data-write-action />
+      </label>
       <div class="form-grid-2">
         <label><span class="field-label">顾问模型 · Agy Claude</span><select id="advisorModelSelect" style="width:100%;" data-write-action></select></label>
         <label><span class="field-label">关口类型</span>

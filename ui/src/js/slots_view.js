@@ -48,6 +48,9 @@
     const hub = qs.hub || {};
     const executor = qs.executor || {};
     const advisor = qs.advisor || {};
+    const advUsed = Number.isFinite(gates.used) ? gates.used : 0;
+    const advUsedPct = Number.isFinite(advisor.remaining_pct)
+      ? `${Math.max(0, Math.min(100, 100 - Math.round(advisor.remaining_pct)))}%` : "--%";
     const pctText = pct => Number.isFinite(pct) ? `${Math.round(pct)}%` : "--%";
     const agyHint = q => {
       if (q.status === "unauthenticated") return "未登录 agy，请终端运行 agy 登录";
@@ -63,7 +66,8 @@
         foot: executor.remaining_pct == null ? "API 按量 / 待刷新"
           : `周余量 ${pctText(executor.remaining_pct)} · 重置 ${fmtResetCountdown(executor.resets_at)}` },
       { role: "Advisor", name: "Claude", quota: advisor, hint: agyHint(advisor),
-        detail: windows(advisor), foot: `关口余 ${gates.remaining ?? "--"}/${gates.limit ?? "--"} (${gates.window_hours || 5}h)` }
+        detail: windows(advisor),
+        foot: `已调用 ${advUsed} 次 · 已用额度 ${advUsedPct}${gates.mode === "circuit_breaker" ? " · 低额熔断" : ""}` }
     ];
     const readings = document.querySelectorAll("#triPillBtn .tri-reading");
     const cards = rings.map(({ role, name, quota, hint, detail, foot }, i) => {

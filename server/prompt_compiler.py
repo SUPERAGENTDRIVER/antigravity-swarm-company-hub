@@ -336,6 +336,8 @@ def compile_review_prompt(
     extra_requirements: str = "",
     state_doc_path: str = "docs/STATE.md",
     changed_files: Optional[List[str]] = None,
+    sandbox_bypassed_tasks: Optional[List[str]] = None,
+    sibling_touched_files: Optional[List[str]] = None,
 ) -> str:
     """Compile a strict read-only IQC inspection prompt for GPT/Sol review."""
     state_excerpt = read_state_doc_excerpt(workspace_dir, state_doc_path, max_chars=6000, strip_archive=True)
@@ -351,6 +353,26 @@ def compile_review_prompt(
                 "</incremental_scope>\n"
             )
 
+    notices = ""
+    if sandbox_bypassed_tasks:
+        tasks = "\n".join(f"- {escape(task, quote=False)}" for task in sandbox_bypassed_tasks)
+        notices += (
+            "\n<sandbox_risk_notice>\n"
+            "以下任务标记为 sandbox_bypassed=True：\n"
+            f"{tasks}\n"
+            "请逐项核查，确认无工作区外副作用，并在终审报告中明确提示“Windows 写沙箱已绕过（已暴露、未消除）”。\n"
+            "</sandbox_risk_notice>\n"
+        )
+    if sibling_touched_files:
+        files = "\n".join(f"- {escape(path, quote=False)}" for path in sibling_touched_files)
+        notices += (
+            "\n<sibling_overlap_notice>\n"
+            "以下兄弟领地文件在并发期间发生变动（sibling_touched）：\n"
+            f"{files}\n"
+            "请逐一核查各文件的 diff 归属是否符合任务职责边界。\n"
+            "</sibling_overlap_notice>\n"
+        )
+
     return (
         "# Role & Objective\n"
         "你是独立质量巡检（IQC）终审官，负责对当前工作区的代码变更执行零偏见审查。\n\n"
@@ -358,6 +380,7 @@ def compile_review_prompt(
         f"{REVIEWER_HARD_RULES}\n"
         "</instructions>\n"
         f"{focus_files}"
+        f"{notices}"
         f"{extra}\n"
         "<context>\n"
         f'<doc id="STATE" path="{state_doc_path}" access="read-only">\n'

@@ -125,8 +125,17 @@
 
   function renderAdvisorGatePanel(snap) {
     const g = snap.tribody?.gates || {};
+    const used = Number.isFinite(g.used) ? g.used : 0;
+    const advisor = snap.tribody?.quotas?.advisor || {};
+    const rem = advisor.remaining_pct;
     const status = document.getElementById("advisorGateStatus");
-    status.textContent = `关口余 ${g.remaining ?? "--"}/${g.limit ?? "--"} (${g.window_hours || 5}h)`;
+    if (Number.isFinite(rem)) {
+      const remPct = Math.round(rem);
+      const usedPct = Math.max(0, Math.min(100, 100 - remPct));
+      status.textContent = `已调用 ${used} 次 · 已用额度 ${usedPct}%（余 ${remPct}%）`;
+    } else {
+      status.textContent = `已调用 ${used} 次 · 额度待同步`;
+    }
     status.classList.toggle("pill-red", g.mode === "circuit_breaker");
     status.classList.toggle("pill-amber", g.mode === "unknown_quota");
     status.classList.toggle("pill-green", g.mode === "normal");
@@ -155,7 +164,8 @@
       el.style.color = "var(--amber)";
       return;
     }
-    el.textContent = `✓ 全自动顾问已就绪 · 遇关键关口将自动调用 ${model}（5h 防烧护栏生效中）`;
+    const maxCalls = settings.advisor_max_calls_per_5h ?? 3;
+    el.textContent = `✓ 全自动顾问已就绪 · 遇关键关口将自动调用 ${model}（每项目 5h 上限 ${maxCalls} 次 · 防烧护栏生效中）`;
     el.style.color = "var(--green)";
   }
 
@@ -195,6 +205,10 @@
     const revDisp = formatModelDisplay(useDef, cfg.review_model, cfg.review_slot_id);
     const summaryText = `写码 ${workDisp} (${wEffort}) · 终审 ${revDisp} (${rEffort}) · 并发 ${maxParLabel} · 账本护栏 ${reqState ? "开" : "关"} · 递进 ${nestedOn ? "开" : "关"}`;
     updateAdvisorAutoStatus(cfg);
+    const maxCallsEl = document.getElementById("advisorMaxCallsInput");
+    if (document.activeElement !== maxCallsEl) {
+      maxCallsEl.value = String(cfg.advisor_max_calls_per_5h ?? 3);
+    }
     const codexChk = document.getElementById("codexEnabledChk");
     if (codexChk && !codexChk.disabled) {
       codexChk.checked = cfg.codex_enabled !== false;
@@ -325,6 +339,39 @@
     }
   });
 
+  function parseAdvisorMaxCalls(raw) {
+    const val = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isInteger(val) || val < 1 || val > 50) {
+      showToast("⚠️ 每项目 5h 调用上限必须为 1 到 50 之间的整数");
+      return null;
+    }
+    return val;
+  }
+
+  document.getElementById("advisorMaxCallsInput").addEventListener("change", async (ev) => {
+    const el = ev.target;
+    const previous = String(latestSnapshot?.settings?.advisor_max_calls_per_5h ?? 3);
+    const val = parseAdvisorMaxCalls(el.value);
+    if (val === null) {
+      el.value = previous;
+      return;
+    }
+    el.disabled = true;
+    try {
+      const snap = await callServerTool("app_update_settings", { settings: { advisor_max_calls_per_5h: val } });
+      if (!snap?.summary || snap === latestSnapshot || snap.operation?.ok === false || snap?.isError === true) {
+        throw new Error(snap?.operation?.error || snap?.error || "未收到设置保存结果");
+      }
+      renderDashboard(snap, { syncControls: true });
+      showToast(`✓ 顾问每项目 5h 调用上限已设为 ${val} 次`);
+    } catch (err) {
+      el.value = previous;
+      showToast("⚠️ 保存顾问调用上限失败" + (err?.message ? "：" + err.message : ""));
+    } finally {
+      restoreWriteControlState(el);
+    }
+  });
+
   document.getElementById("advisorModelSelect").addEventListener("change", async (ev) => {
     const el = ev.target;
     const advisor = parseModelSelection("advisorModelSelect");
@@ -348,6 +395,8 @@
   });
 
   document.getElementById("saveStrategyBtn").addEventListener("click", async () => {
+    const maxCalls = parseAdvisorMaxCalls(document.getElementById("advisorMaxCallsInput").value);
+    if (maxCalls === null) return;
     const w = parseModelSelection("workModelSelect", "workCustomInput");
     const r = parseModelSelection("reviewModelSelect", "reviewCustomInput");
     const advisor = parseModelSelection("advisorModelSelect");
@@ -368,6 +417,7 @@
       review_reasoning_effort: rEffort,
       advisor_slot_id: advisor.slotId,
       advisor_model: advisor.model,
+      advisor_max_calls_per_5h: maxCalls,
       must_consult_projects: mustConsultProjects,
       service_tier: document.getElementById("serviceTierSelect").value,
       max_parallel_workers: maxPar,
