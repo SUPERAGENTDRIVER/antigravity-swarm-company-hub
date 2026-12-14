@@ -345,7 +345,7 @@
     const apiModel = document.getElementById("apiModelInput").value.trim();
 
     if (!slotId) {
-      showToast("请填写槽位 ID（如 sidruneai 或 openai-api）");
+      showToast("请填写槽位 ID（如 relay-api 或 openai-api）");
       return;
     }
     const payload = {

@@ -36,6 +36,7 @@ from config import (  # noqa: E402
     validate_enum,
     validate_known_keys,
 )
+from pool.models import ALLOWED_REASONING_EFFORTS  # noqa: E402
 from territory_lock import resolve_workspace_directory  # noqa: E402
 
 
@@ -130,6 +131,8 @@ class SwarmMcpDispatcher:
                     "title": string, "prompt": string,
                     "mode": {"type": "string", "enum": ["work", "resume", "research", "check", "consult"]},
                     "owned_paths": strings, "acceptance_criteria": string, "slot_id": string,
+                    "model": string,
+                    "reasoning_effort": {"type": "string", "enum": list(ALLOWED_REASONING_EFFORTS)},
                     "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
                     "resume_session_id": string,
                     "gate": {"type": "string", "enum": list(ALLOWED_GATES)},
@@ -294,7 +297,8 @@ class SwarmMcpDispatcher:
             for idx, task in enumerate(tasks):
                 err = validate_known_keys(
                     task,
-                    {"title", "prompt", "mode", "owned_paths", "acceptance_criteria", "slot_id", "complexity", "resume_session_id", "gate", "override"},
+                    {"title", "prompt", "mode", "owned_paths", "acceptance_criteria", "slot_id",
+                     "model", "reasoning_effort", "complexity", "resume_session_id", "gate", "override"},
                     f"tasks[{idx}]",
                 )
                 if err:
@@ -323,6 +327,16 @@ class SwarmMcpDispatcher:
                         return invalid(err)
                 if "override" in task and not isinstance(task["override"], bool):
                     return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}].override 必须为布尔值"))
+                if "model" in task:
+                    model = task["model"]
+                    if not isinstance(model, str) or not model.strip():
+                        return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}].model 必须为非空字符串"))
+                    if model.strip() == "agy::":
+                        return invalid(make_error("INVALID_ARGUMENT", f"tasks[{idx}].model 缺少 Agy 模型 ID"))
+                if "reasoning_effort" in task:
+                    err = validate_enum(task["reasoning_effort"], ALLOWED_REASONING_EFFORTS, f"tasks[{idx}].reasoning_effort")
+                    if err:
+                        return invalid(err)
                 if "complexity" in task:
                     err = validate_enum(task["complexity"], {"low", "medium", "high"}, f"tasks[{idx}].complexity")
                     if err:
@@ -417,6 +431,8 @@ class SwarmMcpDispatcher:
                     preferred_slot_id=str(task.get("slot_id") or "auto"),
                     resume_session_id=str(task.get("resume_session_id") or ""),
                     complexity=str(task.get("complexity") or "medium"), wait=True,
+                    model_override=str(task.get("model") or "").strip(),
+                    reasoning_effort_override=str(task.get("reasoning_effort") or "").strip(),
                     gate=str(task.get("gate") or ""),
                     override=bool(task.get("override", False)),
                 )

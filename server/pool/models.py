@@ -33,7 +33,7 @@ def _normalize_api_base_url(base_url: str, auth_mode: str = "custom_api") -> str
 
 
 def _ensure_v1_path(base_url: str) -> str:
-    """Append /v1 when a provider URL has an empty path (e.g. https://cn.sidrune.ai -> https://cn.sidrune.ai/v1)."""
+    """Append /v1 when a provider URL has an empty path (e.g. https://your-relay.example.com -> https://your-relay.example.com/v1)."""
     if not base_url:
         return ""
     try:

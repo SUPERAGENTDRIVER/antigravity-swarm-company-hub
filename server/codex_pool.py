@@ -94,7 +94,7 @@ class CodexSwarmPool(
             "codex_enabled": True,  # Optional toggle: True = Hybrid Gemini+Codex Swarm; False = Pure Antigravity Native Swarm
             "service_tier": "fast",  # "fast" (priority) | "ultrafast" | "default"
             "work_model": "gpt-6.2-astra",
-            "work_slot_id": "",  # Optional pinned slot for work tasks (e.g. "sidruneai")
+            "work_slot_id": "",  # Optional pinned slot for work tasks (e.g. "relay-api")
             "work_reasoning_effort": "auto",  # "auto" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
             "review_model": "gemini-inherit",
             "review_slot_id": "antigravity",  # "antigravity" = Gemini native iqc-auditor; "" or slot_id = external Codex/API reviewer

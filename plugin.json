@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "swarm-company-hub",
   "displayName": "Swarm Company Console",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "把 Google Antigravity 变成多 AI 协同开发团队：支持多账号 GPT/API 自动轮换并行写代码、Claude 关键决策把关、文件隔离防冲突、实时查看后台进度，以及独立的质检验收。",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

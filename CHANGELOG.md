@@ -2,6 +2,17 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.5.2] - 2026-12-14
+
+### 新增
+- **单任务临时指定模型与思考深度**：在 `dispatch_swarm_tasks` 的单个任务项开放可选 `model`（支持 GPT 模型自动选槽、指定槽位、`agy::` 前缀）与 `reasoning_effort`（支持 `auto` / `low` / `medium` / `high` / `xhigh` / `max` / `ultra` / `persistent`）。只在当前这一单生效，不改动控制台里的全局默认设置，非法参数直接返回 `INVALID_ARGUMENT`。
+- **新增 `generate-video` 多模型视频导演圆桌技能（`skills/generate-video/`）**：用于制作产品介绍片、演示片等视频内容。支持「先圆桌定调再出片（模式 A）」和「先自由出第一版再看片精修（模式 B）」，Gemini 负责观众留存视角，GPT/Codex 负责看参考片与交付可播放 MP4，Claude 按需把关视觉调性。
+- **补充 V4 完整功能介绍视频**：随 `v1.5.2` Release 提供 1080p 完整演示视频，并在 README 顶部增加视频封面入口。
+
+### 优化与安全清理
+- **全仓脱敏与说明文档重写**：清理了代码注释、前端占位提示、E2E 测试用例和文档里残留的具体第三方服务名称示例，统一改为通用占位名；重写 `README.md`，明确列出插件能做的具体功能、协议合规边界、安全与隐私机制，以及当前维护状态。
+- **全量 E2E 回归扩展至 305 项全绿**（模型侧 MCP 工具仍严格保持 5 个）。
+
 ## [1.5.1] - 2026-12-12
 
 ### 新增与体验优化

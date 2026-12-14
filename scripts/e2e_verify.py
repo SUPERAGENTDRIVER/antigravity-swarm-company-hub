@@ -261,9 +261,10 @@ def t2(r, rpc, ws):
             args["task_id"] = "test"
         rejected("unknown action", name, args)
     rejected("unknown setting", "app_update_settings", {"settings": {"bogus": 1}})
-    for field in ({"mode": "bogus_mode"}, {"bogus": 1}, {"complexity": "bogus"}):
+    for field in ({"mode": "bogus_mode"}, {"bogus": 1}, {"complexity": "bogus"},
+                  {"reasoning_effort": "bogus_effort"}, {"model": ""}, {"model": 123}):
         task = {"title": "negative", "prompt": "negative", "owned_paths": ["a"], **field}
-        rejected(f"invalid task {next(iter(field))}", "dispatch_swarm_tasks",
+        rejected(f"invalid task {field}", "dispatch_swarm_tasks",
                  {"workspace_dir": str(ws), "tasks": [task]})
     for name, args in [
         ("app_run_direct_task", {"payload": {"bogus": 1}}),
@@ -1412,6 +1413,100 @@ def _t11_gates(r, temp):
                 low.get("configured_limit") == 1, low)
 
 
+def _t11_task_overrides(r):
+    # A standalone worker can inherit TMP/TEMP under the live task log tree.
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        path = Path(os.environ.get(key, "")).as_posix().casefold()
+        if any(fragment in path for fragment in FORBIDDEN_DATA_PATHS):
+            raise RuntimeError(f"Unsafe temporary directory in {key}")
+    with tempfile.TemporaryDirectory(prefix="swarm_overrides_") as folder, isolated(Path(folder).resolve()):
+        from codex_pool import CodexSwarmPool
+        from mcp_server import SwarmMcpDispatcher
+        from pool.models import AccountSlot, ALLOWED_REASONING_EFFORTS
+
+        pool = CodexSwarmPool(data_dir=Path(os.environ["SWARM_DATA_DIR"]))
+        dispatcher = SwarmMcpDispatcher(pool)
+        tools = dispatcher.list_tools(client_supports_ui=False)
+        schema = next(t["inputSchema"] for t in tools if t["name"] == "dispatch_swarm_tasks")
+        props = schema["properties"]["tasks"]["items"]["properties"]
+        r.check("T11 five tools with task overrides", len(tools) == 5 and
+                props["model"] == {"type": "string"} and
+                props["reasoning_effort"] == {"type": "string", "enum": list(ALLOWED_REASONING_EFFORTS)})
+
+        model, agy = "gpt-6.3-astra", "claude-opus-5-5-high"
+        pinned = pool.slots["local-default"]
+        pinned.logged_in = True
+        pinned.available_models = ["auto/gpt-6.2-sol"]
+        pinned.weekly_remaining_pct = 100.0
+        pool.slots["astra"] = AccountSlot(slot_id="astra", display_name="Astra", logged_in=True,
+                                          codex_home=str(pool.slots_root / "astra"),
+                                          available_models=[model], weekly_remaining_pct=80.0)
+        pool.settings.update(codex_enabled=True, use_cli_default_model=False, work_slot_id=pinned.slot_id,
+                             work_model="gpt-6.2-sol", work_reasoning_effort="persistent", review_reasoning_effort="low")
+        defaults = dict(pool.settings)
+        effort = pool._resolve_reasoning_effort
+        r.check("T11 explicit effort precedes check and role settings",
+                effort("check", effort_override="ultra") == "ultra" and
+                effort("review", effort_override="persistent") == "persistent")
+        r.check("T11 auto effort bypasses fixed settings",
+                [effort("work", c, effort_override="auto") for c in ("low", "medium", "high")] ==
+                ["low", "medium", "high"] and effort("check", "high", "auto") == "low" and
+                effort("review", "low", "auto") == "high" and effort("research", "high", "auto") == "medium")
+        r.check("T11 omitted effort preserves defaults",
+                (effort("work"), effort("review"), effort("check")) == ("persistent", "low", "low"))
+
+        task = dict(title="override", prompt="check", mode="check")
+        codex = dict(task, model=model, reasoning_effort="ultra")
+        with pool._executor, patch.object(pool._executor, "submit", return_value=Future()), \
+                patch.object(pool, "_sync_wait_cap_sec", 0, create=True), \
+                patch("pool.task_runner.discover_codex_binary", return_value=sys.executable), \
+                patch("pool.task_runner.discover_agy_binary", return_value=sys.executable):
+            for field in ({"reasoning_effort": "bogus_effort"}, {"model": ""}, {"model": 123},
+                          {"model": "  "}, {"model": "agy:: "}):
+                reply = dispatcher.call_tool("dispatch_swarm_tasks", dict(workspace_dir="", tasks=[dict(task, **field)]))
+                r.check(f"T11 rejects {field}", reply["isError"] and
+                        reply["structuredContent"].get("error_code") == "INVALID_ARGUMENT")
+            for kwargs in (dict(reasoning_effort_override="bogus_effort"), dict(model_override="agy:: ")):
+                res = pool.start_task("invalid", "check", "", mode="check", **kwargs)
+                r.check(f"T11 start_task rejects {kwargs}", res.get("error_code") == "INVALID_ARGUMENT")
+
+            batch = [codex, dict(task, model="agy::" + agy, reasoning_effort="ultra"), task]
+            reply = dispatcher.call_tool("dispatch_swarm_tasks", dict(workspace_dir="", tasks=batch))
+            admissions = reply["structuredContent"]["admissions"]
+            r.check("T11 mixed batch admitted", not reply["isError"] and len(admissions) == len(batch))
+            expected = [("codex", "astra", model, "ultra"), ("agy", "agy", agy, "ultra"),
+                        ("codex", pinned.slot_id, "auto/gpt-6.2-sol", "low")]
+            for admission, target in zip(admissions, expected):
+                item = pool.tasks[admission["task_id"]]
+                r.check(f"T11 task and admission agree on {target[1]}",
+                        (item.engine, item.slot_id, item.model, item.reasoning_effort) == target and
+                        (admission["slot_id"], admission["model"], admission["reasoning_effort"]) == target[1:])
+            r.check("T11 batch preserves console settings", pool.settings == defaults)
+
+            mapped = pool.start_task("mapped", "check", "", mode="check", model_override=" gpt-6.2-sol ")
+            cli = pool.start_task("cli", "check", "", mode="check", model_override="cli-default")
+            r.check("T11 explicit slot model mapping and CLI default",
+                    mapped["model"] == "auto/gpt-6.2-sol" and cli["model"] == "cli-default")
+            with patch.object(pool, "get_agy_status", return_value={}):
+                consult = pool.start_task("advisor", "check", "", mode="consult", gate="visual_or_tone",
+                                          model_override="agy::" + agy, reasoning_effort_override="ultra")
+                r.check("T11 Agy advisor receives overrides",
+                        (consult["slot_id"], consult["model"], consult["reasoning_effort"]) == ("agy", agy, "ultra"))
+            with patch.dict(pool.settings, use_cli_default_model=True):
+                reply = dispatcher.call_tool("dispatch_swarm_tasks", dict(workspace_dir="", tasks=[codex], wait=True))
+                res = reply["structuredContent"]
+                r.check("T11 sync handoff preserves overrides with CLI defaults",
+                        res.get("async") and res["task"]["slot_id"] == "astra" and
+                        res["model"] == model and res["reasoning_effort"] == "ultra")
+            with patch.dict(pool.settings, work_slot_id="agy", work_model=agy):
+                default = pool.start_task("default", "check", "", mode="check")
+                forced = pool.start_task("forced", "check", "", mode="check", model_override=model,
+                                         reasoning_effort_override=" ULTRA ")
+                r.check("T11 Agy default and explicit Codex routing",
+                        (default["slot_id"], default["model"], default["reasoning_effort"]) == ("agy", agy, "low")
+                        and (forced["slot_id"], forced["model"], forced["reasoning_effort"]) == ("astra", model, "ultra"))
+
+
 def _t11_routing(r, pool, ws):
     from pool.models import AccountSlot, _slot_quota_score
     from pool.task_runner import _is_explicit_gateway_failure, _resolve_codex_timeout
@@ -1429,16 +1524,16 @@ def _t11_routing(r, pool, ws):
                            api_model=model, available_models=[model], balance_status="ok",
                            balance_remaining=remaining, balance_total=total)
 
-    a = api_slot("amaxpro", 50.0, None, default=True)
-    b = api_slot("sidruneai", 5.506, 10.0)
+    a = api_slot("relay-a", 50.0, None, default=True)
+    b = api_slot("relay-b", 5.506, 10.0)
     r.check("T11 funded API quota scores", _slot_quota_score(a) == 85.0 and
             round(_slot_quota_score(b), 2) == 55.06)
     # Put the non-default slot first so a tie cannot pass by insertion order.
     with patch.dict(pool.slots, {b.slot_id: b, a.slot_id: a}, clear=True):
         first, _ = pool.pick_best_slot("auto", "", required_model=model, reserve_active=True)
-        r.check("T11 auto reserves amaxpro first", first is a and (a.active_tasks, b.active_tasks) == (1, 0))
+        r.check("T11 auto reserves relay-a first", first is a and (a.active_tasks, b.active_tasks) == (1, 0))
         second, _ = pool.pick_best_slot("auto", "", required_model=model, reserve_active=True)
-        r.check("T11 auto reserves idle sidruneai next", second is b and (a.active_tasks, b.active_tasks) == (1, 1))
+        r.check("T11 auto reserves idle relay-b next", second is b and (a.active_tasks, b.active_tasks) == (1, 1))
 
         held, msg, lock = pool.locks.acquire_lock("holder", "e2e", "codex", str(ws), ["conflict.txt"])
         r.check("T11 hold live Git territory lock", held and lock.is_git_repo, msg)
@@ -1468,13 +1563,13 @@ def _t11_routing(r, pool, ws):
         b.balance_remaining = 5.506
 
         start = time.monotonic()
-        pool._mark_slot_gateway_degraded("amaxpro", 60.0)
+        pool._mark_slot_gateway_degraded("relay-a", 60.0)
         picked, _ = pool.pick_best_slot("auto", "", required_model=model)
-        r.check("T11 gateway cooldown avoids amaxpro for 60s", picked is b and
-                start + 60 <= pool._slot_degraded_until["amaxpro"] <= time.monotonic() + 60)
-        pool._mark_slot_gateway_degraded("sidruneai", 60.0)
+        r.check("T11 gateway cooldown avoids relay-a for 60s", picked is b and
+                start + 60 <= pool._slot_degraded_until["relay-a"] <= time.monotonic() + 60)
+        pool._mark_slot_gateway_degraded("relay-b", 60.0)
         picked, _ = pool.pick_best_slot("auto", "", required_model=model)
-        r.check("T11 all degraded still routes to amaxpro", picked is a)
+        r.check("T11 all degraded still routes to relay-a", picked is a)
 
     for label, log_in, err_in, expected in (
         ("anchored 502", "ERROR: 502 Bad Gateway", "", True),
@@ -2085,6 +2180,7 @@ def main():
                 r.run("T7 logged-out Agy status", t7_logged_out, temp)
                 r.run("T9 standalone HTTP and read-only LAN", t9_http, temp)
                 r.run("T10 v1.5 artifacts and manifest", t10)
+                r.run("T11 task overrides", _t11_task_overrides)
                 r.run("T11 swarm speed and quality upgrades", t11, temp)
     except Exception as exc:
         r.check("suite setup/cleanup", False, str(exc))

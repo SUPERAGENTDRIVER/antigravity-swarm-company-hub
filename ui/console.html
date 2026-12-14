@@ -1089,11 +1089,11 @@
           </div>
           <div>
             <label class="field-label" for="apiSlotId">槽位 ID (小写字母 / 数字 / 连字符)</label>
-            <input type="text" id="apiSlotId" placeholder="例如: sidruneai 或 openai-api" style="width:100%;" />
+            <input type="text" id="apiSlotId" placeholder="例如: relay-api 或 openai-api" style="width:100%;" />
           </div>
           <div>
             <label class="field-label" for="apiDisplayName">显示名称</label>
-            <input type="text" id="apiDisplayName" placeholder="例如: sidruneai / 官方 Key" style="width:100%;" />
+            <input type="text" id="apiDisplayName" placeholder="例如: 备用 API / 官方 Key" style="width:100%;" />
           </div>
           <div>
             <label class="field-label" for="apiBaseUrl">API Base URL</label>
@@ -1487,7 +1487,7 @@
   <footer class="system-footer">
     <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
     <span class="footer-divider" aria-hidden="true">|</span>
-    <span id="footerVersionText">v1.5.1</span>
+    <span id="footerVersionText">v1.5.2</span>
     <span class="footer-divider" aria-hidden="true">|</span>
     <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
   </footer>
@@ -1586,7 +1586,7 @@
       tasks: [],
       ide_workspaces: [],
       newly_opened_workspaces: [],
-      server_meta: { version: "1.5.1", stale_process: false },
+      server_meta: { version: "1.5.2", stale_process: false },
       operation: reason ? { ok: false, error: reason } : undefined
     };
   }
@@ -1717,7 +1717,7 @@
       try {
         const initRes = await sendPostMessageRpc("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "gpt-swarm-console", version: "1.5.1" },
+          appInfo: { name: "gpt-swarm-console", version: "1.5.2" },
           appCapabilities: { availableDisplayModes: ["inline"] }
         }, 5000);
         syncHostTheme(initRes?.hostContext?.theme);
@@ -2286,7 +2286,7 @@
     const apiModel = document.getElementById("apiModelInput").value.trim();
 
     if (!slotId) {
-      showToast("请填写槽位 ID（如 sidruneai 或 openai-api）");
+      showToast("请填写槽位 ID（如 relay-api 或 openai-api）");
       return;
     }
     const payload = {

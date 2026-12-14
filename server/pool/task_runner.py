@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover
 from .agy_cli import build_agy_env, build_agy_exec_command, discover_agy_binary, parse_agy_json_output
 from .models import (
     AccountSlot,
+    ALLOWED_REASONING_EFFORTS,
     EXPLICIT_REASONING_EFFORTS,
     SwarmTaskItem,
     _resolve_slot_model_for_target,
@@ -372,15 +373,19 @@ class TaskRunnerMixin:
 
     # ---------------- Task & Swarm Execution ----------------
 
-    def _resolve_reasoning_effort(self, mode: str, complexity: str = "medium") -> str:
+    def _resolve_reasoning_effort(self, mode: str, complexity: str = "medium", effort_override: str = "") -> str:
         """Resolve effective Codex reasoning effort independently for work vs review; supports 'auto'."""
+        ov = str(effort_override or "").strip().lower()
+        if ov in EXPLICIT_REASONING_EFFORTS:
+            return ov
         if mode == "check":
             return "low"
-        fallback = str(self.settings.get("reasoning_effort", "auto") or "auto").strip().lower()
-        if mode == "review":
-            configured = str(self.settings.get("review_reasoning_effort") or fallback or "auto").strip().lower()
+        if ov == "auto":
+            configured = "auto"
         else:
-            configured = str(self.settings.get("work_reasoning_effort") or fallback or "auto").strip().lower()
+            fallback = str(self.settings.get("reasoning_effort", "auto") or "auto").strip().lower()
+            key = "review_reasoning_effort" if mode == "review" else "work_reasoning_effort"
+            configured = str(self.settings.get(key) or fallback or "auto").strip().lower()
         comp = (complexity or "medium").strip().lower()
         if configured == "auto":
             if mode in ("review", "resume"):
@@ -616,6 +621,7 @@ class TaskRunnerMixin:
         if timed_out:
             result.update({
                 "ok": True, "still_running": True, "async": True, "task_id": task_id,
+                "model": done_item["model"], "reasoning_effort": done_item["reasoning_effort"],
                 "running_task_ids": [task_id], "status": done_item.get("status", "running"),
             })
         if done_item.get("sandbox_bypassed"):
@@ -640,6 +646,7 @@ class TaskRunnerMixin:
         model_override: str = "",
         gate: str = "",
         override: bool = False,
+        reasoning_effort_override: str = "",
     ) -> Dict[str, Any]:
         err = validate_enum(mode, {"work", "review", "research", "resume", "check", "consult"}, "mode")
         if err:
@@ -647,6 +654,16 @@ class TaskRunnerMixin:
         err_c = validate_enum(complexity, {"low", "medium", "high"}, "complexity")
         if err_c:
             return err_c
+        if reasoning_effort_override:
+            err = validate_enum(str(reasoning_effort_override).strip().lower(), ALLOWED_REASONING_EFFORTS, "reasoning_effort")
+            if err:
+                return err
+        clean_model_override = str(model_override or "").strip()
+        if clean_model_override.startswith("agy::"):
+            clean_model_override = clean_model_override.removeprefix("agy::").strip()
+            if not clean_model_override:
+                return make_error("INVALID_ARGUMENT", "agy:: 后必须提供模型 ID")
+            preferred_slot_id = "agy"
         if mode in ("check", "consult") and isinstance(workspace_dir, str) and not workspace_dir.strip():
             ws_dir = ""
         else:
@@ -672,7 +689,8 @@ class TaskRunnerMixin:
                 preferred_slot_id=preferred_slot_id,
                 complexity=complexity,
                 wait=wait,
-                model_override=model_override,
+                model_override=clean_model_override,
+                reasoning_effort_override=reasoning_effort_override,
                 gate=gate,
                 override=override,
             )
@@ -696,22 +714,26 @@ class TaskRunnerMixin:
             return res
 
         role = "review" if mode == "review" else "work"
+        use_model_pool = clean_model_override not in ("", "cli-default")
         if (preferred_slot_id == "agy"
                 or (mode in ("resume", "research") and bool(resume_session_id)
                     and self._session_slot_map.get(resume_session_id) == "agy")
                 or (preferred_slot_id in ("", "auto")
+                    and not use_model_pool
                     and (mode == "review" or not bool(self.settings.get("use_cli_default_model", True)))
                     and str(self.settings.get(f"{role}_slot_id") or "").strip() == "agy")):
-            chosen_model = model_override.strip() or str(self.settings.get(f"{role}_model") or "").strip()
+            chosen_model = clean_model_override or str(self.settings.get(f"{role}_model") or "").strip()
             return _with_warnings(self._start_agy_task(
                 task_id, title, prompt, ws_dir, mode, chosen_model, owned_list, state_doc_path,
                 acceptance_criteria, resume_session_id, complexity, changed_files, wait, shared_baseline,
+                reasoning_effort_override=reasoning_effort_override,
             ))
 
         # Check optional Codex toggle first, OR Gemini native reviewer selected for review mode!
         codex_enabled = bool(self.settings.get("codex_enabled", True))
         review_via_gemini = (
             mode == "review"
+            and not use_model_pool
             and (not preferred_slot_id or preferred_slot_id == "auto")
             and str(self.settings.get("review_slot_id") or "").strip() == "antigravity"
         )
@@ -827,7 +849,9 @@ class TaskRunnerMixin:
         effective_preferred_slot = preferred_slot_id
         required_model_for_pool = ""
         if (not effective_preferred_slot or effective_preferred_slot == "auto") and not resume_session_id:
-            if not use_default_m:
+            if use_model_pool:
+                required_model_for_pool = clean_model_override
+            elif not use_default_m:
                 pinned_sid = (
                     str(self.settings.get("review_slot_id") or "").strip()
                     if mode == "review"
@@ -877,7 +901,11 @@ class TaskRunnerMixin:
                     return {"ok": False, "error": msg}
                 lock_acquired = True
 
-            if slot.api_model and slot.api_model != "cli-default" and use_default_m:
+            if clean_model_override == "cli-default":
+                chosen_model = "cli-default"
+            elif clean_model_override:
+                chosen_model = _resolve_slot_model_for_target(slot, clean_model_override) or clean_model_override
+            elif slot.api_model and slot.api_model != "cli-default" and use_default_m:
                 chosen_model = slot.api_model
             elif use_default_m:
                 chosen_model = "cli-default"
@@ -891,7 +919,9 @@ class TaskRunnerMixin:
                 if mapped_model:
                     chosen_model = mapped_model
             tier = str(self.settings.get("service_tier", "fast"))
-            effort = self._resolve_reasoning_effort(mode=mode, complexity=complexity)
+            effort = self._resolve_reasoning_effort(
+                mode=mode, complexity=complexity, effort_override=reasoning_effort_override,
+            )
 
             sandbox_bypassed = self._uses_windows_sandbox_bypass(codex_bin, mode)
             task_item = SwarmTaskItem(
@@ -953,6 +983,8 @@ class TaskRunnerMixin:
             "task_id": task_id,
             "slot_id": slot.slot_id,
             "slot_label": task_item.slot_label,
+            "model": task_item.model,
+            "reasoning_effort": task_item.reasoning_effort,
             "route_reason": route_reason,
             "status": "running",
         })
@@ -1004,6 +1036,7 @@ class TaskRunnerMixin:
         model_override: str,
         gate: str,
         override: bool,
+        reasoning_effort_override: str = "",
     ) -> Dict[str, Any]:
         err_gate = validate_enum(gate, ALLOWED_GATES, "gate")
         if err_gate:
@@ -1147,6 +1180,7 @@ class TaskRunnerMixin:
                     shared_baseline=None,
                     raw_prompt_passthrough=True,
                     timeout_override=_AGY_CONSULT_TIMEOUT_SEC,
+                    reasoning_effort_override=reasoning_effort_override,
                 )
             )
             # A failed synchronous run has a task snapshot but no top-level task_id.
@@ -1172,7 +1206,9 @@ class TaskRunnerMixin:
             slot_label=f"{slot.display_name} ({slot.email or slot.slot_id})",
             model=chosen_model,
             service_tier=service_tier,
-            reasoning_effort=self._resolve_reasoning_effort(mode="research", complexity=complexity),
+            reasoning_effort=self._resolve_reasoning_effort(
+                mode="research", complexity=complexity, effort_override=reasoning_effort_override,
+            ),
             workspace_dir=ws_dir,
             owned_paths=[],
             state_doc_path=state_doc_path,
@@ -1217,6 +1253,8 @@ class TaskRunnerMixin:
             "task_id": task_id,
             "slot_id": slot.slot_id,
             "slot_label": task_item.slot_label,
+            "model": task_item.model,
+            "reasoning_effort": task_item.reasoning_effort,
             "route_reason": route_reason,
             "status": "running",
             **extra,
@@ -1229,6 +1267,7 @@ class TaskRunnerMixin:
         shared_baseline: Optional[Tuple[bool, Dict[str, Optional[str]], Dict[str, Optional[str]]]],
         raw_prompt_passthrough: bool = False,
         timeout_override: Optional[float] = None,
+        reasoning_effort_override: str = "",
     ) -> Dict[str, Any]:
         agy_bin = discover_agy_binary()
         if not agy_bin:
@@ -1238,7 +1277,7 @@ class TaskRunnerMixin:
         task_item = SwarmTaskItem(
             task_id=task_id, title=title, mode=mode, engine="agy", slot_id="agy",
             slot_label=f"Antigravity CLI ({chosen_model or '默认'})", model=chosen_model or "cli-default",
-            service_tier="agy", reasoning_effort=self._resolve_reasoning_effort(mode, complexity),
+            service_tier="agy", reasoning_effort=self._resolve_reasoning_effort(mode, complexity, reasoning_effort_override),
             workspace_dir=ws_dir, owned_paths=owned_list, state_doc_path=state_doc_path,
             status="running", created_at=now, started_at=now, session_id=resume_session_id,
             log_path=str(self.logs_root / f"{task_id}.log"),
@@ -1274,6 +1313,7 @@ class TaskRunnerMixin:
             return self._wait_single_future(task_id, future, route_reason)
         return {
             "ok": True, "async": True, "task_id": task_id, "slot_id": "agy",
+            "model": task_item.model, "reasoning_effort": task_item.reasoning_effort,
             "slot_label": task_item.slot_label, "route_reason": route_reason, "status": "running",
         }
 
@@ -1742,7 +1782,7 @@ class TaskRunnerMixin:
             return make_error("INVALID_ARGUMENT", "tasks 必须为非空任务数组")
         allowed_task_keys = {
             "title", "prompt", "mode", "owned_paths", "acceptance_criteria",
-            "slot_id", "complexity", "resume_session_id", "gate", "override",
+            "slot_id", "model", "reasoning_effort", "complexity", "resume_session_id", "gate", "override",
         }
         for idx, spec in enumerate(tasks):
             err = validate_known_keys(spec, allowed_task_keys, f"tasks[{idx}]")
@@ -1811,6 +1851,8 @@ class TaskRunnerMixin:
                 complexity=str(spec.get("complexity") or "medium"),
                 wait=False,
                 shared_baseline=batch_baseline,
+                model_override=str(spec.get("model") or "").strip(),
+                reasoning_effort_override=str(spec.get("reasoning_effort") or "").strip(),
                 gate=spec.get("gate", "") if "gate" in spec else "",
                 override=spec.get("override", False) if "override" in spec else False,
             )

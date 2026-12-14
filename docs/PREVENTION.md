@@ -30,7 +30,7 @@
 ## 五、权限、等待与沟通
 18. **[已固化 2026-12-10]** 严守授权边界：绝不修改或建议调整模型、思考强度、子子递进代理、并发数、选槽策略；总结只写老板说过的内容，建议单独标为“建议”。
 19. **[已修复 2026-12-10]** 异步派单后若同一回合漏绑后台 `wait_tasks.py --any` 命令会导致会话无法自动唤醒 → 已写入 `rules/AGENTS.md` 与 `SKILL.md` 硬铁律：调用异步派单同一回合必须立即执行后台 `wait_any_command` 增量等待并逐路简报。
-20. **[已修复 2026-12-10]** 部分现代中转站（Sub2API / Magpie 自动探测兼容站，如 `nb.yyqzd.cn`、`cn.sidrune.ai`）使用 `GET /v1/usage`（含 `remaining`、`unit` 与可选 `quota`/`subscription` 总额），且可能不返回 `total` 字段 → `billing.py` 已补全 `v1_usage` 协议探测及纯 `remaining` 格式化兜底。
+20. **[已修复 2026-12-10]** 部分现代兼容 API 网关（如 Sub2API 等标准 `/v1/usage` 兼容接口）使用 `GET /v1/usage`（含 `remaining`、`unit` 与可选 `quota`/`subscription` 总额），且可能不返回 `total` 字段 → `billing.py` 已补全 `v1_usage` 协议探测及纯 `remaining` 格式化兜底。
 
 ## 六、v1.5.0 官方 Agy CLI 与三体视觉防错
 21. **[已修复 2026-12-10]** 宿主子进程继承 `SSH_CLIENT`/`SSH_CONNECTION` 导致官方 `agy.exe` 误判 SSH 会话读不到本机 Windows 凭据登录态，且 Windows 下 `shutil.which("agy")` 可能命中 `.cmd` 触发换行截断 → `agy_cli.py` 调用子进程前强制剔除 `SSH_*` 并仅匹配 `.exe`（安全加载 `agy-proxy` 代理键值）。
@@ -68,3 +68,7 @@
 47. **[已修复 2026-12-12]** Agy 通道原先写死 `proc.wait(timeout=900)` 且单任务 `wait=True` 用无上限 `future.result()` 易触发 MCP 180s 超时失联并诱发顾问重派计费 → 已将 Agy 接入参数化轮询与分层超时（含顾问 `180s`，不套用 Codex 断流/18s 规则），单任务 `wait=True` 统一 `110s` 转异步返回 `task_id` 且**绝不撤销关口记录**。
 48. **[已固化 2026-12-12]** 新协作铁律：`codex_enabled` 开启时所有业务代码与单测一律派 Codex 执行（取消主控 Gemini 直办档）；源码深读与体检优先派 Codex `mode="research"`；`generate-plan` 对话框仅直出【核心立场】与 `.out.md` 链接，不再复述几百行长文。
 49. **[已修复 2026-12-12]** 底层存储类（如 `AdvisorGateStore`）独立于 `CodexSwarmPool.settings`，若 E2E 测试修改 `pool.update_settings(...)` 后却直接调底层 `pool.tribody.reserve_gate(...)` 而不经由 `SwarmMcpDispatcher` / `build_tribody_snapshot` 透传层，会落入默认参数误测失败 → 凡验证全局 `settings` 生效的 E2E 断言一律走真实调度/快照入口（`SwarmMcpDispatcher.call_tool` 与 `build_tribody_snapshot`）。
+50. **[已修复 2026-12-13]** 老板在对话中明确指定单次任务的模型或思考深度（如 `gpt-6.3-astra` + `ultra`）时，原先 `dispatch_swarm_tasks` 缺少单任务覆盖字段导致无法按指定派发 → 已在不新增 MCP 工具、不篡改全局默认设置的前提下，于 `dispatch_swarm_tasks` 开放可选 `model` 与 `reasoning_effort` 单任务覆盖参数（支持 GPT 自动选槽、`agy::` 前缀、`ALLOWED_REASONING_EFFORTS` 全档位与 `INVALID_ARGUMENT` 严格校验），修改后端 `.py` 后需提醒老板重载插件以令 MCP 新 Schema 生效。
+51. **[已修复 2026-12-13]** 新增编排类 Skill（如 `skills/generate-video/`）若仅靠文档目视检查易遗漏真实 MCP 契约细节（写任务热续接必须用 `mode="resume"` 而非 `mode="work"`、写模式必填非空相对路径 `owned_paths`、全新独立输出目录需先 `open_swarm_console(state_action="scan_init")` 过 `STATE.md` 硬护栏）→ 经独立只读 IQC 真机调用 `SwarmMcpDispatcher` 实测抓出并 1 轮热续接清零，后续新增编排 Skill 均须由 IQC 实测透传与写/续接参数闭环。
+52. **[已固化 2026-12-14]** 在插件自身源码目录修改 `plugin.json` 会触发 Antigravity 自动热重载常驻 MCP 进程，导致同波并发工蜂被标记中断 → 后续升级本插件版本号时，务必单独放在收尾波次修改 `plugin.json`，严禁与同批其他并发工蜂混在同一波次执行。
+53. **[已修复 2026-12-14]** 开源发布前检查发现代码注释、前端占位示例、测试槽位名与防错文档残留个人使用过的第三方 API 域名/名称示例 → 已全仓脱敏替换为 `relay-api` / `your-relay.example.com` 等通用占位名，后续每次发版前必须执行全仓 URL、密钥、路径与第三方名称脱敏扫描。
