@@ -37,6 +37,7 @@ from config import (  # noqa: E402
     validate_known_keys,
 )
 from pool.models import ALLOWED_REASONING_EFFORTS  # noqa: E402
+from skill_packs import SkillPackManager  # noqa: E402
 from territory_lock import resolve_workspace_directory  # noqa: E402
 
 
@@ -63,10 +64,12 @@ APP_ONLY_META = {
 TRIBODY_ACTIONS = (
     "refresh_agy", "reserve_gate", "consult_advisor",
     "create_decision", "resolve_decision", "dismiss_decision",
+    "pack_inventory", "pack_apply", "pack_status",
 )
 TRIBODY_STRING_FIELDS = (
     "event_id", "gate", "reason", "user_goal", "verified_facts", "option_a", "option_b",
     "model_id", "workspace_dir", "question", "recommended", "task_id", "decision_id", "chosen",
+    "target_id", "operation_id",
 )
 
 
@@ -94,6 +97,7 @@ def _file_uri_to_local_path(uri: str) -> str:
 class SwarmMcpDispatcher:
     def __init__(self, pool: CodexSwarmPool) -> None:
         self.pool = pool
+        self.skill_packs = SkillPackManager()
         self.ui_file = PLUGIN_ROOT / "ui" / "console.html"
 
     def read_ui_html(self) -> str:
@@ -175,7 +179,7 @@ class SwarmMcpDispatcher:
             tool("app_manage_tribody", "UI 内部：刷新 Agy 状态、管理顾问关口与待拍板事项。", {
                 "action": {"type": "string", "enum": list(TRIBODY_ACTIONS)},
                 **{key: string for key in TRIBODY_STRING_FIELDS},
-                "override": boolean, "execute": boolean, "options": strings,
+                "override": boolean, "execute": boolean, "options": strings, "enabled": boolean,
             }, ["action"], meta=APP_ONLY_META),
             tool("app_manage_task_or_lock", "UI 内部：读取任务记录、取消任务或管理领地锁。", {
                 "action": {"type": "string", "enum": ["cancel_task", "release_lock", "clear_locks", "get_task_transcript"]},
@@ -213,7 +217,7 @@ class SwarmMcpDispatcher:
             "app_fetch_api_models": {"auth_mode", "base_url", "api_key", "slot_id"},
             "app_save_api_slot": {"slot_id", "display_name", "auth_mode", "api_base_url", "api_key", "api_model", "available_models"},
             "app_run_direct_task": {"payload"},
-            "app_manage_tribody": {"action", "override", "execute", "options", *TRIBODY_STRING_FIELDS},
+            "app_manage_tribody": {"action", "override", "execute", "options", "enabled", *TRIBODY_STRING_FIELDS},
             "app_manage_task_or_lock": {"action", "target_id", "offset", "max_bytes"},
             "app_manage_state_doc": {"action", "workspace_dir", "state_doc_path", "overwrite"},
         }
@@ -269,7 +273,7 @@ class SwarmMcpDispatcher:
         bool_params = {
             "open_swarm_console": ("refresh_quotas", "overwrite_state", "codex_enabled"),
             "dispatch_swarm_tasks": ("wait",),
-            "app_manage_tribody": ("override", "execute"),
+            "app_manage_tribody": ("override", "execute", "enabled"),
         }
         for key in bool_params.get(name, ()):
             if key in args and not isinstance(args[key], bool):
@@ -536,6 +540,9 @@ class SwarmMcpDispatcher:
                 model_override=str(p.get("model_override") or ""),
             )
         elif name == "app_manage_tribody":
+            if args["action"] in ("pack_inventory", "pack_apply", "pack_status"):
+                res = self.skill_packs.handle_action(args)
+                return self._tool_result(res.get("message") or res.get("error") or "ok", res, is_error=not res.get("ok", True))
             op = self._manage_tribody(args)
         elif name == "app_manage_task_or_lock":
             act, tid = args["action"], args.get("target_id")

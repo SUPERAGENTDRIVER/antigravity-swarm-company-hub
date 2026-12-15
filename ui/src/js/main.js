@@ -1,4 +1,11 @@
   // ---------------- UI Rendering ----------------
+  function markBootReady() {
+    if (document.documentElement.dataset.boot !== "ready") {
+      document.documentElement.dataset.boot = "ready";
+    }
+  }
+  setTimeout(markBootReady, 900);
+
   let lastLedgerSyncKey = "";
   const orbitCtrl = typeof createOrbitController === "function" ? createOrbitController({
     canvas: document.getElementById("orbitCanvas"),
@@ -9,6 +16,7 @@
     onOpenTranscript: tid => taskDrawer.open(tid)
   }) : null;
 
+  const themeToggleBtn = document.getElementById("themeToggleBtn");
   let manualTheme;
   try { manualTheme = localStorage.getItem("swarm_theme"); } catch (_) {}
   if (!["light", "dark"].includes(manualTheme)) manualTheme = null;
@@ -16,7 +24,10 @@
   function applyTheme(theme, persist = false) {
     theme = theme === "light" ? "light" : "dark";
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F6F8FA" : "#09090B";
+    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F7F8FA" : "#111216";
+    themeToggleBtn.title = theme === "light" ? "切换至哑光石墨主题" : "切换至清透白昼主题";
+    themeToggleBtn.setAttribute("aria-label", themeToggleBtn.title);
+    window.SwarmParticlesFX?.syncTheme(theme);
     if (persist) {
       manualTheme = theme;
       try { localStorage.setItem("swarm_theme", theme); } catch (_) {}
@@ -28,7 +39,28 @@
     applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
   }
   applyTheme(manualTheme || document.documentElement.dataset.theme);
-  document.getElementById("themeToggleBtn").addEventListener("click", toggleTheme);
+  themeToggleBtn.addEventListener("click", toggleTheme);
+
+  const particlesToggleBtn = document.getElementById("particlesToggleBtn");
+  function syncParticlesToggle() {
+    const enabled = window.SwarmParticlesFX?.isEnabled() ?? false;
+    particlesToggleBtn.classList.toggle("btn-particle-active", enabled);
+    particlesToggleBtn.setAttribute("aria-pressed", String(enabled));
+    document.getElementById("particlesToggleText").textContent = enabled ? "粒子" : "粒子关";
+  }
+
+  function toggleParticles() {
+    const next = !window.SwarmParticlesFX?.isEnabled();
+    window.SwarmParticlesFX?.setEnabled(next);
+    syncParticlesToggle();
+    if (next) {
+      const rect = particlesToggleBtn.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+      window.SwarmParticlesFX?.burst(cx, cy, { preset: "spark", count: 22 });
+    }
+  }
+  syncParticlesToggle();
+  particlesToggleBtn.addEventListener("click", toggleParticles);
 
   function renderDashboard(snap, { syncControls = false, syncLedger = false, silent = false } = {}) {
     if (typeof consumeFolderPickFromSnapshot === "function") consumeFolderPickFromSnapshot(snap);
@@ -99,7 +131,7 @@
     if (typeof renderTribodyQuotaStrip === "function") renderTribodyQuotaStrip(snap);
     if (typeof renderAdvisorGatePanel === "function") renderAdvisorGatePanel(snap);
     if (typeof renderDecisions === "function") renderDecisions(snap);
-    if (orbitCtrl && snap.tribody?.orbit) orbitCtrl.update(snap.tribody.orbit, document.documentElement.dataset.theme || "dark");
+    if (orbitCtrl && snap.tribody?.orbit) orbitCtrl.update(snap.tribody.orbit, document.documentElement.dataset.theme || "light");
     scheduleDashboardPoll();
 
     if (!silent && operation?.error) {
@@ -110,13 +142,19 @@
     if (document.body.classList.contains("lan-readonly") && typeof applyReadOnlyLanGuards === "function") {
       applyReadOnlyLanGuards();
     }
+    markBootReady();
   }
 
   // ---------------- Tab & Sub-tab Switching ----------------
   function switchMainTab(tabId) {
+    if (tabId !== "tab-plugins" && document.getElementById("tab-plugins").classList.contains("active")) {
+      window.onPluginTabDeactivated?.();
+    }
     document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabId));
     document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === tabId));
     if (tabId === "tab-monitor") requestAnimationFrame(() => orbitCtrl?.resize());
+    if (tabId === "tab-plugins") window.onPluginTabActivated?.();
+    window.SwarmParticlesFX?.refreshMagnets?.();
   }
 
   document.querySelectorAll(".tab-btn").forEach(btn => {
@@ -292,10 +330,12 @@
     ["账号与接入", () => switchMainTab("tab-pool"), false, ".view-orbit, .view-widget"],
     ["调度策略", () => switchMainTab("tab-strategy"), false, ".view-orbit, .view-widget"],
     ["账本与监控", () => switchMainTab("tab-monitor")],
+    ["插件与技能", () => switchMainTab("tab-plugins"), false, ".view-orbit, .view-widget"],
     ["刷新全部", () => document.getElementById("refreshAllBtn").click()],
     ["刷新 Agy 额度", () => document.getElementById("refreshAgyBtn").click(), true, ".view-widget"],
     ["开关三体速览浮层", () => setTriPopover(triPopover.hidden), false, ".view-orbit"],
     ["切换深色 / 浅色主题", toggleTheme],
+    ["开关粒子特效", toggleParticles],
     ["定位 3D 星盘", focusOrbit],
     ["新建待拍板", () => document.getElementById("newDecisionBtn").click(), true, ".view-orbit, .view-widget"],
     ["打开副屏 / LAN 信息", openLanDialog]

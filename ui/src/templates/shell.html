@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light" data-boot="pending">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<meta name="theme-color" content="#09090B" />
+<meta name="theme-color" content="#F7F8FA" />
 <title>GPT 蜂群与多账号控制台</title>
 <style>
 /* {{INLINE_CSS}} */
@@ -25,6 +25,10 @@
     <symbol id="icon-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 13h8m-8 4h6"/></symbol>
     <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11Z"/></symbol>
     <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="icon-sparkles" viewBox="0 0 24 24"><path d="M10 5c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM18 2v6m-3-3h6"/><circle cx="20" cy="19" r="1"/></symbol>
+    <symbol id="icon-orbit" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(-35 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(35 12 12)"/><circle cx="12" cy="12" r="1.8"/></symbol>
+    <symbol id="icon-puzzle" viewBox="0 0 24 24"><path d="M5 6h4V4a2 2 0 0 1 4 0v2h4a1 1 0 0 1 1 1v4h2a2 2 0 0 1 0 4h-2v5a1 1 0 0 1-1 1h-4v-2a2 2 0 0 0-4 0v2H5a1 1 0 0 1-1-1v-5h2a2 2 0 0 0 0-4H4V7a1 1 0 0 1 1-1Z"/></symbol>
+    <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></symbol>
   </svg>
 
   <header class="top-header">
@@ -55,10 +59,11 @@
         </section>
       </div>
       <button id="cmdPaletteBtn" type="button" class="btn-sm" title="快捷指令面板 (Ctrl+K / ⌘K)">⌘K</button>
+      <button id="particlesToggleBtn" type="button" class="btn-sm btn-particle-active" aria-pressed="true" title="开关全局微星尘与物理点击粒子"><svg class="icon" aria-hidden="true"><use href="#icon-sparkles"/></svg><span id="particlesToggleText">粒子</span></button>
       <button id="themeToggleBtn" type="button" class="btn-sm" title="切换深浅主题">主题</button>
       <button id="lanHintBtn" type="button" class="btn-sm" hidden title="副屏 / iPad 局域网监工">副屏 / LAN</button>
-      <button id="refreshAllBtn"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
-      <button id="letGeminiDispatchBtn" class="btn-primary">让 Gemini 调度</button>
+      <button id="refreshAllBtn" data-magnet="true"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
+      <button id="letGeminiDispatchBtn" class="btn-primary" data-magnet="true">让 Gemini 调度</button>
     </div>
   </header>
 
@@ -82,7 +87,7 @@
     </div>
     <div class="workspace-bar-row">
       <input id="globalWorkspaceInput" type="text" placeholder="选择或粘贴目标项目文件夹路径，回车自动抓取 docs/STATE.md" />
-      <button id="pickWorkspaceBtn" type="button" class="btn-primary btn-sm"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>选择文件夹</button>
+      <button id="pickWorkspaceBtn" type="button" class="btn-primary btn-sm" data-magnet="true"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>选择文件夹</button>
       <button id="bindWorkspaceBtn" type="button" class="btn-sm">抓取账本</button>
     </div>
   </section>
@@ -110,11 +115,12 @@
     <div id="triRingsGrid" class="tri-rings-grid"></div>
   </section>
 
-  <!-- 3 Clean Non-Overlapping Tabs -->
+  <!-- Floating Pill Dock -->
   <div class="tabs-bar">
-    <button class="tab-btn active" data-tab="tab-pool">账号与接入</button>
-    <button class="tab-btn" data-tab="tab-strategy">调度策略与直连</button>
-    <button class="tab-btn" data-tab="tab-monitor">账本与监控</button>
+    <button class="tab-btn active" data-tab="tab-pool" data-dock-tip="账号槽位与实时配额"><svg class="icon" aria-hidden="true"><use href="#icon-user"/></svg>账号与接入</button>
+    <button class="tab-btn" data-tab="tab-strategy" data-dock-tip="模型路由与稀缺顾问关口"><svg class="icon" aria-hidden="true"><use href="#icon-route"/></svg>调度策略与直连</button>
+    <button class="tab-btn" data-tab="tab-monitor" data-dock-tip="天体星象仪与状态账本"><svg class="icon" aria-hidden="true"><use href="#icon-orbit"/></svg>账本与监控</button>
+    <button class="tab-btn" data-tab="tab-plugins" data-dock-tip="9 大分类与科研插件总控"><svg class="icon" aria-hidden="true"><use href="#icon-puzzle"/></svg>插件与技能</button>
   </div>
 
   <!-- TAB 1: Accounts, Quotas & Onboarding -->
@@ -126,7 +132,10 @@
       </div>
       <div class="kpi-grid">
         <div class="kpi-box">
-          <div class="kpi-label">本会话实时总计</div>
+          <div class="kpi-label" style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap">
+            <span>本会话实时总计</span>
+            <button id="resetSessionTokensBtn" type="button" class="btn-sm btn-reset-mini" data-write-action title="清零本轮会话实时计数显示">清零</button>
+          </div>
           <div id="kpiSessionTotal" class="kpi-val accent">0</div>
           <div id="kpiSessionInOut" class="kpi-sub">入 0 · 出 0</div>
         </div>
@@ -507,6 +516,16 @@
         <div style="color:var(--text-dim);text-align:center;padding:14px 0;">暂无蜂群任务记录</div>
       </div>
     </div>
+  </div>
+
+  <div id="tab-plugins" class="tab-pane">
+    <div class="pack-toolbar">
+      <span>修改后对新开启的对话立即生效；核心底座已锁定防误关</span>
+      <button id="refreshSkillPacksBtn" type="button">刷新状态</button>
+    </div>
+    <p id="skillPacksReadOnly" class="pack-readonly">局域网只读模式，无法切换插件与技能。</p>
+    <p id="skillPacksStatus" role="status"></p>
+    <div id="skillPacksList"></div>
   </div>
 
   <dialog id="taskTranscriptDrawer" role="dialog" aria-label="工蜂实时进展聊天框" hidden>

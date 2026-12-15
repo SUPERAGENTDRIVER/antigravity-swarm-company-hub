@@ -67,7 +67,7 @@ Gemini 与 GPT（如 GPT-6 / GPT-5 推理系列 Astra、Sol、Terra）的底层�
 </uncertainty_and_ambiguity>
 
 <tool_and_persistence_rules>
-- 严禁触碰 <territory_lock> 之外的任何文件；严禁安装未经授权的新依赖；严禁执行 git commit 或 git push。
+- 严禁触碰领地清单之外的任何文件；严禁安装未经授权的新依赖；严禁执行 git commit 或 git push。
 </tool_and_persistence_rules>
 
 <context>

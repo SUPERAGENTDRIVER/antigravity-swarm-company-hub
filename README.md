@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.png" width="96" alt="Swarm Company Console"></p>
 
-# Swarm Company Hub（`v1.5.2`）
+# Swarm Company Hub（`v1.6.0`）
 
 [![Release](https://img.shields.io/github/v/release/SUPERAGENTDRIVER/antigravity-swarm-company-hub)](https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -31,11 +31,11 @@ agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company
 
 ## 当前版本与更新状态
 
-- **最新版本**：`v1.5.2`（2026-12-14 发布）— **持续维护中，日常开发可用**
-- **最近更新了什么（`v1.5.1` → `v1.5.2`）**：
-  - **支持单次任务临时指定模型和思考深度**：某次任务想临时切特定模型（或 `ultra` / `max` / `persistent` 等深度）可以直接传参覆盖，不会篡改你在控制台里设好的全局默认配置。
-  - **新增 `generate-video` 技能**：支持多模型协作做产品介绍片或演示视频，既可以先讨论定调再出片，也可以先自由出第一版再对着成片逐段精修。
-  - **全仓隐私与文案清理**：清理了代码注释、占位提示、测试样例里的具体第三方服务名，补齐了合规边界、安全说明与 V4 演示视频。
+- **最新版本**：`v1.6.0`（2026-12-15 发布）— **持续维护中，日常开发可用**
+- **最近更新了什么（`v1.5.2` → `v1.6.0`）**：
+  - **本地零 Token 实时进程监工与故障自动接管**：后台新增纯 Python 标准库监工模块，不消耗大模型额度，实时盯着子进程输出，碰到 `OutputTextDelta without active item` 流式协议错乱、4/5 断流、401/403/429 配额鉴权失败、500–504 网关异常、无工具子进程僵死或日志暴涨时直接止损并分级冷却故障账号；在确认零脏写的前提下，同一任务最多自动接管 2 次（先切健康备用 Codex 槽，不行再降级到官方 `agy` 省额 Gemini 模型如 `gemini-4-neon-high` 顶上），减少死等和无效 Token 消耗。
+  - **控制台界面重构、交互粒子效果与实时 Token 统计修复**：重做浅色/深色双态微点阵画布、首屏骨架防闪烁、悬浮胶囊导航和透底 3D 星象仪视图；新增零依赖轻量粒子引擎（支持鼠标微星尘、点击爆发、按钮磁吸，顶栏可一键开关，后台切页或开启减少动态效果自动停帧）；修复会话实时 Token 启动未清零和重复叠加的问题，并加上一键「清零」按钮。
+  - **控制台新增「插件与技能」分类总控 + 协作规则瘦身**：可在第 4 个标签页直接按 9 大分类和科研 5 个学科开关插件与本地技能（通过同盘安全休眠目录切换，核心底座带防误关保护）；精简了常驻 `rules/AGENTS.md`，并明确只在业务代码确有必要时按需验证，避免纯文档/同步状态任务白跑全量回归消耗额度。
 - 完整历史更新记录见 [CHANGELOG.md](CHANGELOG.md) 与 [Releases](https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub/releases)。
 
 ---
@@ -45,9 +45,10 @@ agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company
 1. **拆任务并行写代码，带文件锁防写乱**
    - 把改动按模块分成互不重叠的文件清单（`owned_paths`），同时派给多路后台任务去写。
    - 写之前加锁，写完自动对照 `git status` 审计有没有改到范围之外的文件；如果多路任务同时申请同一个文件，会直接拦住。
-2. **把多个 Codex 账号和兼容 API 放进同一个池子自动轮换**
+2. **把多个 Codex 账号和兼容 API 放进同一个池子自动轮换，故障自动止损接管**
    - 支持本机已登录的 Codex OAuth、多个 OAuth 账号、OpenAI 官方 Key，以及支持标准 `/v1` 接口的兼容 API。
-   - 自动根据剩余额度和当前并发挑空闲且健康的账号顶上；遇到网关 502 或断流会临时降权绕开，下一单自动切给备用账号。
+   - 自动根据剩余额度和当前并发挑空闲且健康的账号顶上；后台跑着纯本地零 Token 进程监工，遇到流式协议报错（如 `OutputTextDelta without active item`）、4/5 断流、401/429 额度受限、502 网关故障或无子进程僵死会及时终止并分级冷却故障槽。
+   - 如果任务还没产生脏写，同一 `task_id` 最多自动接管 2 次：先切到健康备用 Codex 槽，实在不可用时再降级到本机官方 `agy` 的省额 Gemini 模型（如 `gemini-4-neon-high`）兜底，避免干等超时或反复报错烧 Token。
 3. **没有外部账号也能用（纯原生模式）**
    - 在控制台关掉「启用外部 Codex / API 蜂群」，插件会退回到纯 Antigravity 原生子代理并行模式，依然保留文件领地锁、状态账本和独立质检。
 4. **写代码前先让多个模型把方案吵明白（`generate-plan`）**
@@ -59,8 +60,9 @@ agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company
    - 派单时可以只给某一个任务单独传 `model` 或 `reasoning_effort`，不改动全局策略。
 7. **独立只读质检（IQC）**
    - 代码写完后不靠写代码的 AI 自己给自己打勾，交给只读视角的质检代理拉起真实入口跑全链路测试、核对 `git diff`，把问题分成「必须修」和「建议项」，必须修的问题清零再交付。
-8. **本地控制台与局域网只读副屏**
-   - 控制台里可以直接看各个账号余量、任务运行状态、3D 轨道视图和实时日志抽屉（不点开不发请求，点开后增量拉取输出）。
+8. **本地双态控制台、粒子交互、插件分类开关与局域网只读副屏**
+   - 控制台支持浅色/深色双态主题与可一键关闭的轻量粒子交互，可以直接看各个账号余量、会话实时 Token（支持一键清零）、任务状态、透底 3D 星象仪视图和实时日志抽屉（不点开不发请求，点开后增量拉取输出）。
+   - 内置「插件与技能」管理页签，按分类开关官方插件与本地技能（带核心底座保护）。
    - 用 `--preview --lan --read-only-lan` 启动后，可以用同一局域网里的 iPad 或副屏盯着后台跑，远端强制只读。
 
 ---
@@ -85,7 +87,7 @@ agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company
 - **纯本地运行，零遥测、零外传**：全部后端用 Python 3.10+ 标准库实现，没有第三方 pip 依赖，也没有统计上报、更新埋点或作者自建服务器。你的代码和提示词只会发给你自己配置的 CLI 或 API 接口。
 - **密钥与运行数据单独存放，不进代码仓库**：账号状态、API Key、任务日志默认保存在本机独立插件数据目录（`~/.gemini/antigravity/plugin_data/swarm-company-hub/`），和你的项目目录、插件源码完全隔离。
 - **日志读取内置脱敏**：控制台和实时进展抽屉在读取任务日志时，会对已配置的槽位 `api_key` 做打码替换，避免密钥顺着日志或报错信息回显出来。
-- **文件隔离锁 + 路径越界拦截**：写任务只能操作分配给它的相对路径，代码里拦截了 `..` 路径穿越、盘符/UNC 路径、符号链接逃逸和大小写别名绕过；任务结束（或中途取消）后会先确认子进程退出，再对照 Git 检查实际改动文件。
+- **文件隔离锁 + 路径越界拦截 + 故障切换前零脏写预检**：写任务只能操作分配给它的相对路径，代码里拦截了 `..` 路径穿越、盘符/UNC 路径、符号链接逃逸和大小写别名绕过；任务结束（或中途取消）后会先确认子进程退出，再对照 Git 检查实际改动文件；自动故障接管前也会先预检确认没有脏写和越界才会切槽重试。
 - **局域网副屏强制只读**：开启 `--read-only-lan` 后，所有非 `127.0.0.1` 的请求只放行看板读取和日志查看，任何改配置、派单、删账号或终止任务的请求都会直接返回 `HTTP 403`。
 - **坦诚说一下使用风险**：
   - 任何让 AI 自动改本地文件的工具都有改坏代码的可能。另外，在当前部分版本的 Windows Codex CLI 中，工作区写入沙箱可能退化为只读，本插件探明该情况后会自动兼容并在返回结果和质检报告里明确标出 `sandbox_bypassed`。
@@ -112,7 +114,7 @@ agy plugin install https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company
 
 **方式 2：下载 Release 压缩包安装**
 
-到 [Releases 页面](https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub/releases/latest) 下载 `swarm-company-hub-v1.5.2.zip`，解压进入 `swarm-company-hub/` 目录后执行：
+到 [Releases 页面](https://github.com/SUPERAGENTDRIVER/antigravity-swarm-company-hub/releases/latest) 下载 `swarm-company-hub-v1.6.0.zip`，解压进入 `swarm-company-hub/` 目录后执行：
 
 ```bash
 # 默认安装（自动写入本机 Python 绝对路径）
@@ -175,13 +177,15 @@ swarm-company-hub/
 │   ├── advisor_gate.py                 # 顾问关口限流、待拍板与轨道快照
 │   ├── territory_lock.py               # 文件隔离锁与 Git 越界审计
 │   ├── prompt_compiler.py              # 工单护栏与止损熔断
+│   ├── skill_packs.py                  # 插件与技能分类开关管理
 │   ├── state_manager.py                # 项目 STATE.md 扫描与校验
 │   ├── wait_tasks.py                   # 本地零 Token 异步等待脚本
-│   └── pool/                           # CLI/API 通道、配额、代理、任务执行与日志流
+│   └── pool/                           # CLI/API 通道、配额、进程监工、任务执行与日志流
 ├── ui/
 │   ├── build.py                        # 零依赖前端拼装与语法校验脚本
 │   ├── console.html                    # 拼装生成的单文件控制台
-│   └── src/                            # 前端模块化源码
+│   └── src/                            # 前端模块化源码（含粒子引擎、星象仪与插件页）
+├── tests/                              # 隔离单元测试（进程监工、故障兜底、Token 计数与插件管理）
 └── scripts/
     ├── e2e_verify.py                   # 隔离临时目录的真实进程 E2E 测试套件（305 项）
     └── package.py                      # 生成干净可分发 ZIP 包
@@ -193,11 +197,11 @@ swarm-company-hub/
 # 修改 ui/src/* 后重新拼装 ui/console.html
 python -B ui/build.py
 
-# 跑全量真实进程 E2E 验证
+# 按需跑真实进程 E2E 验证
 python -B scripts/e2e_verify.py
 
 # 打一个干净的跨平台发布包（自动剔除 .git / 缓存并泛化路径）
-python scripts/package.py --output ./dist/swarm-company-hub-v1.5.2.zip
+python scripts/package.py --output ./dist/swarm-company-hub-v1.6.0.zip
 ```
 
 </details>

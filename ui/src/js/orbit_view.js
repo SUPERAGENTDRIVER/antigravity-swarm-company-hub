@@ -15,7 +15,9 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
   };
   const visible = () => !!canvas && !document.hidden && canvas.offsetParent !== null;
   const nodeById = id => nodes.find(node => node.id === id);
-  const animating = () => !!reset || (nodes.length > 0 && !paused) || nodes.some(node => node.active || (node.satellites || []).length) || events.some(event => event.active);
+  const animating = () => !!reset || (nodes.length > 0 && (!paused ||
+    nodes.some(node => node.active || (node.satellites || []).length) ||
+    links.some(link => link.active) || events.some(event => event.active)));
   function wake() {
     if (!ctx || !visible()) return;
     if (!frame) frame = requestAnimationFrame(tick);
@@ -32,30 +34,80 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
   function color(node) { return node.color || fallback[node.id] || "#6688aa"; }
   function baseOf(node) { return bases[node.id] || [0, 0, 0]; }
   function nodePoint(node) { return project(baseOf(node)); }
-  function drawGrid() {
-    ctx.fillStyle = theme === "light" ? "#f3f7fc" : "#070c17";
-    ctx.fillRect(0, 0, width, height);
-    ctx.strokeStyle = theme === "light" ? "rgba(57,105,153,.11)" : "rgba(113,156,212,.12)";
-    for (let row = -3; row <= 3; row++) {
+  function drawSky() {
+    ctx.clearRect(0, 0, width, height);
+    const x = width / 2, y = height * .53, r = Math.min(width, height) * .5;
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, r);
+    halo.addColorStop(0, theme === "light" ? "rgba(52,100,214,0.05)" : "rgba(65,118,237,0.09)");
+    halo.addColorStop(1, "rgba(52,100,214,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  function drawStandby() {
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    const r = Math.min(width * .43, height * .61);
+    ctx.strokeStyle = theme === "light" ? "#5273a1" : "#97b9e8";
+    ctx.lineWidth = .85;
+    ctx.setLineDash([3, 5]);
+    for (let i = -1; i <= 1; i++) {
+      ctx.globalAlpha = .23 - Math.abs(i) * .06;
       ctx.beginPath();
-      for (let col = -4; col <= 4; col++) {
-        const p = project([col * 95, row * 58, 110]);
-        ctx.lineTo(p.x, p.y);
-      }
+      ctx.ellipse(0, 0, r * (.89 + i * .11), r * (.49 - i * .08), i * .38, 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.globalAlpha = 1;
+    ctx.font = "500 13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = theme === "light" ? "#526886" : "#adbed5";
+    ctx.fillText("天体星象仪待命 · 等待三体协同信号", 0, 0, Math.max(1, width - 18));
+    ctx.restore();
   }
-  function orbitRing(center, radius, colorValue, alpha) {
+  function drawCompass() {
+    const rx = Math.min(width * .43, height * .59) * zoom;
+    const ry = rx * (.51 - Math.sin(pitch) * .19);
+    ctx.save();
+    ctx.translate(width / 2, height * .53);
+    ctx.strokeStyle = theme === "light" ? "#496b99" : "#94b6e4";
+    ctx.fillStyle = theme === "light" ? "#4a607d" : "#adc0d9";
+    ctx.font = "10px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = .8;
+    ctx.globalAlpha = .24;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let deg = 0; deg < 360; deg += 15) {
+      const a = deg * Math.PI / 180 - yaw, x = Math.cos(a), y = Math.sin(a);
+      const major = deg % 90 === 0;
+      const len = major ? 8 : 3.5;
+      ctx.globalAlpha = major ? .78 : .42;
+      ctx.beginPath();
+      ctx.moveTo(rx * x, ry * y);
+      ctx.lineTo((rx - len) * x, (ry - len) * y);
+      ctx.stroke();
+      if (major) ctx.fillText(deg + "°", (rx + 16) * x, (ry + 11) * y);
+    }
+    ctx.restore();
+  }
+  function orbitRing(center, radius, colorValue, alpha, dashed = false) {
+    ctx.save();
+    ctx.lineWidth = .85;
+    if (dashed) ctx.setLineDash([3, 4]);
     ctx.beginPath();
     for (let i = 0; i <= 72; i++) {
       const a = i / 72 * Math.PI * 2;
-      const p = project([center[0] + Math.cos(a) * radius, center[1] + Math.sin(a) * radius * .72, center[2] + Math.sin(a) * 5]);
+      const p = project([center[0] + Math.cos(a) * radius, center[1] + Math.sin(a) * radius * .72, center[2] + Math.sin(a) * (dashed ? 5 : 19)]);
       if (!i) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
     }
     ctx.strokeStyle = colorValue;
     ctx.globalAlpha = alpha;
     ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
   function satellitePoint(node, sat, index, time) {
     const center = baseOf(node), total = Math.max(1, node.satellites.length);
@@ -71,32 +123,51 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
     return { a, b, c: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 35 - offset } };
   }
   function arcColor(event) {
-    if (event.kind === "receipt" || event.target === "hub") return "#48dda5";
-    if (event.kind === "consult" || event.kind === "gate" || event.target === "advisor") return "#ffb05d";
-    return "#58c9ff";
+    const light = theme === "light";
+    if (event.kind === "receipt" || event.target === "hub") return light ? "#118374" : "#62d3af";
+    if (event.kind === "consult" || event.kind === "gate" || event.target === "advisor") return light ? "#b77727" : "#ecb771";
+    return light ? "#356cc4" : "#79b8f5";
+  }
+  function arcPoint({ a, b, c }, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * a.x + 2 * u * t * c.x + t * t * b.x,
+      y: u * u * a.y + 2 * u * t * c.y + t * t * b.y
+    };
   }
   function drawArc(arc, colorValue, active, time, alpha) {
+    ctx.save();
     ctx.beginPath();
     ctx.moveTo(arc.a.x, arc.a.y);
     ctx.quadraticCurveTo(arc.c.x, arc.c.y, arc.b.x, arc.b.y);
     ctx.strokeStyle = colorValue;
     ctx.globalAlpha = alpha;
-    ctx.lineWidth = active ? 1.6 : 1;
+    ctx.lineWidth = active ? 1.3 : .85;
     ctx.stroke();
-    ctx.globalAlpha = 1;
     if (active) {
       const t = (time / 1500) % 1;
-      const u = 1 - t;
-      const x = u * u * arc.a.x + 2 * u * t * arc.c.x + t * t * arc.b.x;
-      const y = u * u * arc.a.y + 2 * u * t * arc.c.y + t * t * arc.b.y;
+      const head = arcPoint(arc, t);
+      let prev = head;
+      ctx.lineCap = "round";
+      for (let i = 1; i <= 5 && t > (i - 1) * .032; i++) {
+        const tail = arcPoint(arc, Math.max(0, t - i * .032));
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(tail.x, tail.y);
+        ctx.globalAlpha = (6 - i) * .15;
+        ctx.lineWidth = (6 - i) * .6;
+        ctx.stroke();
+        prev = tail;
+      }
+      ctx.globalAlpha = 1;
       ctx.beginPath();
-      ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+      ctx.arc(head.x, head.y, 2.6, 0, Math.PI * 2);
       ctx.fillStyle = colorValue;
       ctx.shadowColor = colorValue;
-      ctx.shadowBlur = 11;
+      ctx.shadowBlur = 6;
       ctx.fill();
-      ctx.shadowBlur = 0;
     }
+    ctx.restore();
   }
   function drawLinks(time) {
     links.forEach(link => {
@@ -110,6 +181,15 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
   }
   function drawPlanet(node, point, radius, time) {
     const colorValue = color(node), accent = node.accent || colorValue;
+    ctx.save();
+    const breath = .5 + .5 * Math.sin(time * .002 + baseOf(node)[0]);
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, radius + 3 + breath * 3, 0, Math.PI * 2);
+    ctx.strokeStyle = colorValue;
+    ctx.lineWidth = .9;
+    ctx.globalAlpha = .18 + .19 * breath;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
     if (node.active) {
       for (let i = 0; i < 2; i++) {
         const phase = (time / 1700 + i * .5) % 1;
@@ -126,43 +206,74 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
     ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
     const gradient = ctx.createRadialGradient(point.x - radius * .34, point.y - radius * .42, radius * .05,
       point.x, point.y, radius * 1.12);
-    gradient.addColorStop(0, accent);
-    gradient.addColorStop(.3, colorValue);
-    gradient.addColorStop(1, theme === "light" ? "#29415d" : "#101b2b");
+    gradient.addColorStop(0, "#e6f1ff");
+    gradient.addColorStop(.26, accent);
+    gradient.addColorStop(.58, colorValue);
+    gradient.addColorStop(1, theme === "light" ? "#395373" : "#223248");
     ctx.fillStyle = gradient;
     ctx.shadowColor = colorValue;
-    ctx.shadowBlur = 22;
+    ctx.shadowBlur = 8;
     ctx.fill();
     ctx.shadowBlur = 0;
-    ctx.save();
     ctx.beginPath();
     ctx.arc(point.x, point.y, radius * .98, 0, Math.PI * 2);
     ctx.clip();
-    ctx.strokeStyle = theme === "light" ? "rgba(255,255,255,.52)" : "rgba(218,237,255,.32)";
-    ctx.lineWidth = .75;
+    ctx.strokeStyle = "rgba(235,246,255,.23)";
+    ctx.lineWidth = .65;
     for (let lat = -2; lat <= 2; lat++) {
       ctx.beginPath();
-      ctx.ellipse(point.x, point.y, radius * Math.sqrt(1 - lat * lat * .09), radius * .25,
+      ctx.ellipse(point.x, point.y + lat * radius * .31, radius * Math.sqrt(1 - lat * lat * .0961), radius * .14,
         0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    for (let lon = -2; lon <= 2; lon++) {
+    for (let lon = 1; lon <= 2; lon++) {
       ctx.beginPath();
-      ctx.ellipse(point.x, point.y, radius * (.17 + Math.abs(lon) * .08), radius,
+      ctx.ellipse(point.x, point.y, radius * lon * .36, radius,
         0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    ctx.restore();
     ctx.beginPath();
     ctx.ellipse(point.x - radius * .21, point.y - radius * .36, radius * .23, radius * .1, -.55, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255,255,255,.38)";
+    ctx.fillStyle = "rgba(255,255,255,.26)";
     ctx.fill();
+    ctx.restore();
+  }
+  function drawLabel({ node, point, radius }, labels) {
+    const label = node.role_zh || node.name || node.id;
+    const light = theme === "light";
+    ctx.save();
+    ctx.font = "600 12px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const half = Math.min(ctx.measureText(label).width / 2 + 10, Math.max(11, width / 2 - 4));
+    const x = Math.max(half + 3, Math.min(width - half - 3, point.x));
+    const below = point.y + radius + 19, above = point.y - radius - 19;
+    const overlaps = y => labels.some(other => Math.abs(x - other.x) < half + other.half + 3 && Math.abs(y - other.y) < 25)
+      || hits.some(hit => hit.type === "planet" && hit.node !== node &&
+        Math.abs(x - hit.point.x) < half + hit.radius && Math.abs(y - hit.point.y) < 11 + hit.radius);
+    const y = below + 11 > height || (above > 11 && overlaps(below) && !overlaps(above)) ? above : below;
+    labels.push({ x, y, half });
+    ctx.beginPath();
+    ctx.arc(x + half - 11, y, 11, -Math.PI / 2, Math.PI / 2);
+    ctx.arc(x - half + 11, y, 11, Math.PI / 2, Math.PI * 1.5);
+    ctx.closePath();
+    ctx.fillStyle = light ? "rgba(255,255,255,.91)" : "rgba(31,35,43,.9)";
+    ctx.fill();
+    ctx.strokeStyle = light ? "rgba(70,89,115,.25)" : "rgba(212,228,250,.27)";
+    ctx.lineWidth = .85;
+    ctx.stroke();
+    ctx.fillStyle = light ? "#223448" : "#edf3fb";
+    ctx.fillText(label, x, y, 2 * half - 18);
+    ctx.restore();
   }
   function draw(time) {
     if (!ctx || !width || !height) return;
     ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
-    drawGrid();
-    nodes.forEach(node => orbitRing(baseOf(node), 67 + (Number(node.radius) || 1) * 5, color(node), .26));
+    drawSky();
+    hits = [];
+    if (!nodes.length) return drawStandby();
+    drawCompass();
+    nodes.forEach(node => orbitRing(baseOf(node), 67 + (Number(node.radius) || 1) * 5, color(node), .31, true));
     nodes.forEach(node => (node.satellites || []).length && orbitRing(baseOf(node), 52 + (Number(node.radius) || 1) * 7, color(node), .38));
     drawLinks(time);
     const objects = [];
@@ -175,23 +286,18 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
       });
     });
     objects.sort((a, b) => b.z - a.z);
-    hits = [];
     objects.forEach(item => {
       const chosen = selected && selected.nodeId === item.node.id && (item.type === "planet"
         ? !selected.taskId : selected.taskId === (item.sat.task_id || item.sat.id));
       if (item.type === "planet") {
         drawPlanet(item.node, item.point, item.radius, time);
-        ctx.font = "600 12px system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillStyle = theme === "light" ? "#26364a" : "#e5eef9";
-        ctx.fillText(item.node.role_zh || item.node.name || item.node.id, item.point.x, item.point.y + item.radius + 17);
         hits.push({ ...item, hitRadius: item.radius + 8 });
       } else {
         ctx.beginPath();
         ctx.arc(item.point.x, item.point.y, item.radius, 0, Math.PI * 2);
         ctx.fillStyle = item.node.accent || color(item.node);
         ctx.shadowColor = color(item.node);
-        ctx.shadowBlur = 13;
+        ctx.shadowBlur = 5;
         ctx.fill();
         ctx.shadowBlur = 0;
         hits.push({ ...item, hitRadius: Math.max(9, item.radius + 4) });
@@ -204,6 +310,8 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
         ctx.stroke();
       }
     });
+    const labels = [];
+    objects.forEach(item => { if (item.type === "planet") drawLabel(item, labels); });
   }
   function stepReset(time) {
     if (!reset) return;
@@ -292,6 +400,9 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
       selected = hit && { nodeId: hit.node.id, taskId: hit.sat?.task_id || hit.sat?.id };
       renderDetail();
       draw(now());
+      if (hit && event.type !== "pointercancel") {
+        window.SwarmParticlesFX?.burst(event.clientX, event.clientY, { preset: "spark", count: 16 });
+      }
     }
     dragging = null;
   }

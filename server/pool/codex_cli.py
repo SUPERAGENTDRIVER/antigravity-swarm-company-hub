@@ -460,6 +460,13 @@ class CodexCliMixin:
         Path(slot.codex_home).mkdir(parents=True, exist_ok=True)
         today_tok, week_tok, life_tok = self._scan_slot_token_history(slot)
 
+        def apply_token_counts() -> None:
+            # Local session logs already include CLI usage from this process.
+            fallback = slot.session_in_tokens + slot.session_out_tokens if life_tok == 0 else 0
+            slot.today_tokens = max(today_tok, fallback)
+            slot.week_tokens = max(week_tok, fallback)
+            slot.lifetime_tokens = max(life_tok, fallback)
+
         # API Slots (Official OpenAI API / Third-Party OpenAI-compatible API)
         if slot.auth_mode in ("openai_api", "custom_api"):
             has_key = bool(slot.api_key.strip())
@@ -486,9 +493,7 @@ class CodexCliMixin:
                 slot.weekly_used_pct = 0.0
                 slot.weekly_remaining_pct = 100.0 if slot.logged_in else 0.0
                 slot.weekly_resets_at = "API 按量计费" if slot.logged_in else "未配置"
-                slot.today_tokens = today_tok + slot.session_in_tokens + slot.session_out_tokens
-                slot.week_tokens = week_tok + slot.session_in_tokens + slot.session_out_tokens
-                slot.lifetime_tokens = life_tok + slot.session_in_tokens + slot.session_out_tokens
+                apply_token_counts()
                 slot.last_checked_at = time.time()
                 slot.last_error = probe_err
                 if slot.logged_in:
@@ -599,9 +604,7 @@ class CodexCliMixin:
                 slot.weekly_resets_at = "未登录"
                 slot.five_hour_used_pct = None
                 slot.five_hour_resets_at = ""
-            slot.today_tokens = today_tok + slot.session_in_tokens + slot.session_out_tokens
-            slot.week_tokens = week_tok + slot.session_in_tokens + slot.session_out_tokens
-            slot.lifetime_tokens = life_tok + slot.session_in_tokens + slot.session_out_tokens
+            apply_token_counts()
             slot.last_checked_at = time.time()
             slot.last_error = last_err
             self._save_state()

@@ -20,6 +20,8 @@ JS_FILES = (
     "js/ledger_monitor.js",
     "js/task_drawer.js",
     "js/orbit_view.js",
+    "js/plugin_view.js",
+    "js/particles_fx.js",
     "js/main.js",
 )
 CSS_MARKER = "/* {{INLINE_CSS}} */"

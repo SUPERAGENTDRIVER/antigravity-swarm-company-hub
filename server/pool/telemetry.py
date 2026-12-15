@@ -229,6 +229,9 @@ class TelemetryMixin:
                 "elapsed_seconds": elapsed, "in_tokens": t.in_tokens, "out_tokens": t.out_tokens,
                 "changed_files": list(t.changed_files), "boundary_violations": list(t.boundary_violations),
                 "hang_guard_triggered": t.hang_guard_triggered, "error": t.error,
+                "watchdog_triggered": t.watchdog_triggered,
+                "failover_count": t.failover_count,
+                "failover_history": list(t.failover_history),
             }
             log_path = Path(t.log_path) if t.log_path else self.logs_root / f"{t.task_id}.log"
             summary = t.summary

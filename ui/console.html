@@ -1,83 +1,123 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light" data-boot="pending">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<meta name="theme-color" content="#09090B" />
+<meta name="theme-color" content="#F7F8FA" />
 <title>GPT 蜂群与多账号控制台</title>
 <style>
-  :root {
+  :root, :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg-root: #09090B;
-    --bg-panel: #111114;
-    --bg-card: #141418;
-    --bg-sub: #0C0C0E;
-    --border: #27272A;
-    --border-hover: #3F3F46;
-    --text-main: #FAFAFA;
-    --text-sec: #A1A1AA;
-    --text-dim: #71717A;
-    --blue: #3B82F6;
-    --blue-hover: #2563EB;
-    --green: #22C55E;
-    --amber: #F59E0B;
-    --red: #EF4444;
-    --red-text: #F87171;
-    --blue-text: #93C5FD;
-    --hub: #3B82F6;
-    --executor: #10B981;
-    --advisor: #D97757;
-    --control-hover: #1D1D21;
-    --primary-ink: #09090B;
-    --green-bg: #102018;
-    --green-border: #1D3929;
-    --green-text: #86EFAC;
-    --amber-bg: #241B10;
-    --amber-border: #4D3515;
-    --amber-text: #FCD34D;
-    --red-bg: #251419;
-    --red-border: #5B292F;
-    --blue-bg: #131D2E;
-    --blue-border: #264373;
-    --orbit-surface: #0B1019;
-    --orbit-grid: #94A3B816;
-    --overlay-shadow: 0 12px 40px #0006;
-    --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Consolas, monospace;
+    --bg: #111216;
+    --canvas-dot: rgba(255, 255, 255, 0.055);
+    --surface-tray: #16181E;
+    --surface: #1A1D24;
+    --surface-2: #14161B;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #F4F4F6;
+    --text-muted: #A1A1AA;
+    --text-subtle: #888B97;
+    --dock-bg: rgba(33, 36, 44, 0.82);
+    --dock-active: #30343E;
+    --glass: rgba(26, 29, 36, 0.82);
+    --spot-glow: rgba(199, 215, 240, 0.055);
+    --ambient: rgba(156, 175, 209, 0.05);
+    --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.18), 0 8px 24px -8px rgba(0, 0, 0, 0.24);
+    --shadow-dock: 0 12px 32px -8px rgba(0, 0, 0, 0.32), 0 2px 6px rgba(0, 0, 0, 0.16);
+    --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.18), 0 3px 6px -3px rgba(0, 0, 0, 0.2);
+    --shadow-well: inset 0 1px 3px rgba(0, 0, 0, 0.2);
+    --overlay-shadow: 0 16px 48px -8px rgba(0, 0, 0, 0.46);
+    --control-hover: #252932;
+    --primary: #FFFFFF;
+    --primary-hover: #EFF1F5;
+    --primary-ink: #18181B;
+    --hub: #7DA9FA;
+    --executor: #46BDB0;
+    --advisor: #EBA855;
+    --blue: #80AAFA;
+    --blue-hover: #356AD1;
+    --blue-bg: #1C293C;
+    --blue-border: #304769;
+    --blue-text: #A6C7FE;
+    --green: #47B6A4;
+    --green-bg: #172D2B;
+    --green-border: #294943;
+    --green-text: #87D9CB;
+    --amber: #EBA855;
+    --amber-bg: #31281D;
+    --amber-border: #53402B;
+    --amber-text: #F2C382;
+    --red: #ED777E;
+    --red-bg: #331F25;
+    --red-border: #5F333C;
+    --red-text: #FFA0A5;
   }
 
   :root[data-theme="light"] {
     color-scheme: light;
-    --bg-root: #F6F8FA;
-    --bg-panel: #FFFFFF;
-    --bg-card: #FAFAFB;
-    --bg-sub: #F4F5F7;
-    --border: #D4D4D8;
-    --border-hover: #93939D;
-    --text-main: #111827;
-    --text-sec: #52525B;
-    --text-dim: #60616B;
-    --blue: #1D4ED8;
-    --blue-hover: #1E40AF;
-    --green: #15803D;
-    --amber: #92400E;
-    --red: #B91C1C;
-    --control-hover: #EDEFF3;
+    --bg: #F7F8FA;
+    --canvas-dot: rgba(24, 24, 27, 0.085);
+    --surface-tray: #EEF0F4;
+    --surface: #FFFFFF;
+    --surface-2: #F8F9FB;
+    --border: rgba(24, 24, 27, 0.08);
+    --border-strong: rgba(24, 24, 27, 0.15);
+    --text: #18181B;
+    --text-muted: #52525B;
+    --text-subtle: #8E8E98;
+    --dock-bg: rgba(238, 240, 244, 0.84);
+    --dock-active: #FFFFFF;
+    --glass: rgba(255, 255, 255, 0.8);
+    --spot-glow: rgba(78, 115, 176, 0.055);
+    --ambient: rgba(108, 136, 175, 0.055);
+    --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 8px 24px -8px rgba(15, 23, 42, 0.055);
+    --shadow-dock: 0 12px 32px -8px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
+    --shadow-control: 0 1px 2px rgba(15, 23, 42, 0.055), 0 3px 6px -3px rgba(15, 23, 42, 0.09);
+    --shadow-well: inset 0 1px 3px rgba(15, 23, 42, 0.045);
+    --overlay-shadow: 0 16px 48px -8px rgba(15, 23, 42, 0.18);
+    --control-hover: #F1F3F7;
+    --primary: #18181B;
+    --primary-hover: #29292F;
     --primary-ink: #FFFFFF;
-    --green-bg: #EBF8EF;
-    --green-border: #B1D7BD;
-    --green-text: #166534;
-    --amber-bg: #FFF6DE;
-    --amber-border: #E4CE93;
-    --amber-text: #794309;
-    --red-bg: #FFF0EF;
-    --red-border: #E8BDBA;
-    --red-text: #9F2520;
-    --blue-bg: #EDF4FF;
-    --blue-border: #BDD1F3;
-    --blue-text: #214D99;
-    --orbit-surface: #F1F5F9;
-    --orbit-grid: #47556926;
-    --overlay-shadow: 0 12px 40px #17243822;
+    --hub: #2563EB;
+    --executor: #0D9488;
+    --advisor: #D97706;
+    --blue: #2563EB;
+    --blue-hover: #1D4ED8;
+    --blue-bg: #EFF5FF;
+    --blue-border: #C8D9F5;
+    --blue-text: #2452A4;
+    --green: #0D887C;
+    --green-bg: #EBF8F5;
+    --green-border: #B7E2D9;
+    --green-text: #10685F;
+    --amber: #A25408;
+    --amber-bg: #FFF7E9;
+    --amber-border: #ECD7AF;
+    --amber-text: #86480C;
+    --red: #BE3541;
+    --red-bg: #FFF1F0;
+    --red-border: #EFC6C3;
+    --red-text: #A12B32;
+  }
+
+  /* Keep the original palette names available to views and canvas renderers. */
+  :root {
+    --bg-root: var(--bg);
+    --bg-panel: var(--surface);
+    --bg-card: var(--surface);
+    --bg-sub: var(--surface-2);
+    --border-hover: var(--border-strong);
+    --text-main: var(--text);
+    --text-sec: var(--text-muted);
+    --text-dim: var(--text-subtle);
+    --orbit-surface: transparent;
+    --orbit-grid: var(--canvas-dot);
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Consolas, monospace;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -90,10 +130,25 @@
     padding: 16px clamp(10px, 3vw, 30px) 12px;
     display: flex;
     flex-direction: column;
-    background: var(--bg-root);
+    background-color: var(--bg);
+    background-image: radial-gradient(var(--canvas-dot) 1.1px, transparent 1.1px);
+    background-size: 20px 20px;
     color: var(--text-main);
     font: 13px/1.5 Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
+
+  /* The body background propagates to the viewport beyond the content width. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(ellipse 58% 64% at 0 0, var(--ambient), transparent 100%),
+      radial-gradient(ellipse 56% 64% at 100% 100%, var(--ambient), transparent 100%);
+  }
+  body > :where(:not(.particles-canvas, .icon-defs)) { z-index: 1; }
 
   .icon {
     width: 15px;
@@ -114,7 +169,8 @@
     gap: 5px;
     padding: 1px 7px;
     border: 1px solid var(--border);
-    border-radius: 5px;
+    border-radius: 999px;
+    box-shadow: var(--inset-highlight);
     font-size: 11px;
     font-weight: 550;
     color: var(--text-sec);
@@ -127,13 +183,16 @@
 
   .status-dot {
     flex: 0 0 auto;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
     background: var(--text-dim);
   }
   .status-dot.online { background: var(--green); }
-  .status-dot.busy { background: var(--blue); }
+  .status-dot.busy { background: var(--hub); }
+  .status-dot.busy, .worker-row .status-dot.online, .live-heading .status-dot {
+    animation: live-pulse 2.2s ease-in-out infinite;
+  }
 
   button {
     display: inline-flex;
@@ -143,14 +202,15 @@
     min-height: 29px;
     padding: 5px 10px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg-card);
+    border-radius: 9px;
+    background: var(--surface);
+    box-shadow: var(--inset-highlight), var(--shadow-control);
     color: var(--text-main);
     font: inherit;
     font-size: 12px;
     font-weight: 550;
     cursor: pointer;
-    transition: background .15s, border-color .15s, color .15s;
+    transition: transform .18s var(--ease-out), background-color .15s, border-color .15s, color .15s, box-shadow .15s;
   }
   button:hover { background: var(--control-hover); border-color: var(--border-hover); }
   button:disabled { opacity: .5; cursor: not-allowed; }
@@ -158,25 +218,49 @@
     outline: 2px solid var(--blue);
     outline-offset: 2px;
   }
-  .btn-primary { background: var(--blue); border-color: var(--blue); color: var(--primary-ink); font-weight: 650; }
-  .btn-primary:hover { background: var(--blue-hover); border-color: var(--blue-hover); color: #fff; }
+  .btn-primary {
+    padding-inline: 14px;
+    border-radius: 999px;
+    background: var(--primary);
+    border-color: var(--border-strong);
+    color: var(--primary-ink);
+    font-weight: 650;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), var(--shadow-control);
+  }
+  .btn-primary:hover { background: var(--primary-hover); border-color: var(--border-strong); }
+  .btn-primary:hover:enabled { transform: translateY(-1px); }
+  .btn-primary:active:enabled { transform: scale(0.96); box-shadow: var(--shadow-well); }
+  .btn-particle-active, .btn-reset-mini, :where(#particlesToggleBtn, #resetSessionTokensBtn) {
+    border-radius: 8px;
+    gap: 4px;
+  }
+  .btn-particle-active, #particlesToggleBtn[aria-pressed="true"] {
+    background: var(--blue-bg);
+    border-color: var(--blue-border);
+    color: var(--blue-text);
+    box-shadow: var(--shadow-well);
+  }
+  .btn-reset-mini, #resetSessionTokensBtn {
+    min-height: 22px;
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .btn-reset-mini:hover, #resetSessionTokensBtn:hover { color: var(--text); }
   .btn-danger { color: var(--red-text); }
   .btn-danger:hover { background: var(--red-bg); border-color: var(--red-border); }
   .btn-sm { min-height: 26px; padding: 3px 8px; font-size: 11px; }
-  .live-heading .status-dot {
-    width: 8px;
-    height: 8px;
-    animation: live-pulse 1.8s ease-out infinite;
-  }
+  .live-heading .status-dot { width: 10px; height: 7px; }
   @keyframes live-pulse {
-    0%, 100% { box-shadow: 0 0 0 0 #3B82F644; }
-    65% { box-shadow: 0 0 0 5px #3B82F600; }
+    0%, 100% { opacity: 1; }
+    50% { opacity: .62; }
   }
 
   input[type="text"], input[type="password"], select, textarea {
     min-width: 0;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 9px;
+    box-shadow: var(--shadow-well);
     padding: 6px 8px;
     background: var(--bg-sub);
     color: var(--text-main);
@@ -189,28 +273,31 @@
   .chk-item input {
     appearance: none;
     position: relative;
-    flex: 0 0 30px;
-    width: 30px;
-    height: 17px;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 19px;
     border: 1px solid var(--border-hover);
-    border-radius: 10px;
-    background: var(--bg-card);
+    border-radius: 999px;
+    background: var(--surface-tray);
+    box-shadow: var(--shadow-well);
     cursor: pointer;
-    transition: background .15s, border-color .15s;
+    transition: background-color .18s, border-color .18s;
   }
   .chk-item input::before {
     content: "";
     position: absolute;
     top: 2px;
     left: 2px;
-    width: 11px;
-    height: 11px;
+    width: 13px;
+    height: 13px;
     border-radius: 50%;
-    background: var(--text-sec);
-    transition: transform .15s;
+    background: #FFFFFF;
+    box-shadow: 0 0 0 1px var(--border), 0 1px 3px rgba(15, 23, 42, 0.22);
+    transition: transform .2s var(--ease-out);
   }
   .chk-item input:checked { background: var(--blue-hover); border-color: var(--blue-hover); }
   .chk-item input:checked::before { transform: translateX(13px); background: #FFF; }
+  .chk-item input:disabled { opacity: .55; cursor: not-allowed; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
   th { background: var(--bg-sub); color: var(--text-sec); font-size: 11px; }
@@ -227,6 +314,31 @@
     overflow-wrap: anywhere;
   }
 
+  .particles-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  [data-boot="pending"] #triRingsGrid:empty,
+  [data-boot="pending"] #slotsContainer:empty {
+    min-height: 84px;
+    margin-top: 8px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: linear-gradient(110deg, var(--surface-2) 20%, var(--surface) 48%, var(--surface-2) 76%);
+    box-shadow: var(--inset-highlight), var(--shadow-card);
+    animation: boot-pulse 1.8s ease-in-out infinite;
+  }
+  [data-boot="pending"] #slotsContainer:empty { min-height: 132px; }
+  @keyframes boot-pulse {
+    0%, 100% { opacity: .65; }
+    50% { opacity: 1; }
+  }
+
   .top-header, .title-row, .header-actions,
   .card-head, .card-title, .route-head,
   .slot-top, .slot-bottom, .slot-btns,
@@ -237,23 +349,34 @@
     gap: 8px;
   }
 
+  .top-header, .workspace-bar, #workspaceBar {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--glass);
+    backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-card);
+  }
   .top-header {
+    position: relative;
+    z-index: 4;
     justify-content: space-between;
     gap: 12px 18px;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--border);
+    padding: 11px clamp(10px, 1.6vw, 16px);
   }
 
   .title-row { gap: 8px 10px; }
+  .header-actions, .workspace-bar-tools { min-width: 0; }
   .app-title { font-size: 15px; font-weight: 650; }
   .brand-mark {
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
-    border: 1px solid var(--border-hover);
-    border-radius: 8px;
-    background: var(--bg-card);
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    color: var(--text);
+    background: linear-gradient(var(--surface), var(--surface-2));
+    box-shadow: var(--inset-highlight), var(--shadow-control);
   }
   .brand-mark .icon { width: 19px; height: 19px; }
 
@@ -274,10 +397,7 @@
 
   .workspace-bar {
     margin-top: 10px;
-    padding: 9px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-panel);
+    padding: 10px 12px;
   }
   .workspace-bar-head {
     display: flex;
@@ -306,10 +426,11 @@
 
   .live-status {
     margin-top: 8px;
-    padding: 9px 12px;
+    padding: 10px 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-panel);
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: var(--inset-highlight), var(--shadow-card);
   }
   .live-idle {
     display: flex;
@@ -333,6 +454,7 @@
     flex: 0 0 auto;
     min-height: 22px;
     padding: 0 2px;
+    box-shadow: none;
     border: 0;
     background: transparent;
     color: var(--blue-text);
@@ -340,8 +462,8 @@
   .policy-link:hover { background: transparent; color: var(--text-main); }
 
   .live-status.is-busy {
-    border-color: #315EA4;
-    box-shadow: 0 0 18px #3B82F61A, inset 0 1px #3B82F62E;
+    border-color: var(--blue-border);
+    background: var(--surface-tray);
   }
   .live-heading {
     display: flex;
@@ -359,10 +481,11 @@
   }
   .worker-row {
     min-width: 0;
-    padding: 7px 9px;
-    background: var(--bg-sub);
+    padding: 9px 11px;
+    background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 11px;
+    box-shadow: var(--inset-highlight), var(--shadow-control);
   }
   .worker-head { justify-content: space-between; gap: 5px 10px; }
   .worker-info { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
@@ -382,30 +505,166 @@
   .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .tabs-bar {
+    position: relative;
+    z-index: 2;
     display: flex;
-    gap: clamp(8px, 3vw, 24px);
-    margin-top: 8px;
-    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 3px;
+    width: fit-content;
+    max-width: 100%;
+    margin: 14px auto 16px;
+    padding: 5px;
+    border-radius: 16px;
+    background: var(--dock-bg);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-dock);
   }
   .tab-btn {
-    padding: 10px 2px 9px;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 15px;
     border: 0;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
+    border-radius: 11px;
     background: transparent;
-    color: var(--text-sec);
+    box-shadow: none;
+    color: var(--text-muted);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
   }
-  .tab-btn:hover { background: transparent; color: var(--text-main); }
-  .tab-btn.active { color: var(--text-main); border-bottom-color: var(--blue); }
-  .tab-pane { display: none; margin-top: 12px; }
+  .tab-btn:hover, .tab-btn:focus-visible { z-index: 1; }
+  .tab-btn:hover {
+    transform: translateY(-1.5px);
+    background: var(--control-hover);
+    color: var(--text);
+  }
+  .tab-btn.active {
+    background: var(--dock-active);
+    color: var(--text);
+    box-shadow: var(--inset-highlight), 0 0 0 1px var(--border), var(--shadow-control);
+  }
+  .tab-btn[data-dock-tip]:not([data-dock-tip=""])::after {
+    content: attr(data-dock-tip);
+    box-sizing: border-box;
+    position: absolute;
+    bottom: calc(100% + 9px);
+    left: 50%;
+    width: max-content;
+    max-width: min(24ch, 42vw);
+    padding: 4px 9px;
+    border-radius: 12px;
+    background: var(--primary);
+    color: var(--primary-ink);
+    box-shadow: var(--shadow-control);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-50%, 3px);
+    transition: opacity .15s ease, transform .18s var(--ease-out);
+  }
+  .tab-btn[data-dock-tip]:not([data-dock-tip=""]):hover::after,
+  .tab-btn[data-dock-tip]:not([data-dock-tip=""]):focus-visible::after {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  .tab-pane { display: none; margin-top: 0; }
   .tab-pane.active { display: block; }
 
-  .card, .slot-card {
-    margin-bottom: 10px;
-    padding: clamp(10px, 2vw, 15px);
+  .pack-toolbar, .pack-row, .pack-actions, .pack-heading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  .pack-toolbar, .pack-row { justify-content: space-between; }
+  .pack-toolbar {
+    padding: 9px 12px;
+    border: 1px solid var(--blue-border);
+    border-radius: 12px;
+    color: var(--blue-text);
+    background: var(--blue-bg);
+    box-shadow: var(--inset-highlight);
+    font-size: 12px;
+  }
+  .pack-toolbar span { flex: 1 1 220px; }
+  .pack-readonly, #skillPacksStatus {
+    margin: 8px 2px;
+    color: var(--text-sec);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .pack-readonly { display: none; color: var(--amber-text); }
+  .lan-readonly .pack-readonly, .pack-readonly.visible { display: block; }
+  #skillPacksStatus.error { color: var(--red-text); }
+  #skillPacksList { margin-top: 10px; }
+  .pack-summary { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
+  .pack-heading { font-size: 14px; }
+  .pack-summary p { margin-top: 3px; color: var(--text-sec); font-size: 12px; }
+  .pack-actions { margin-inline-start: auto; justify-content: flex-end; gap: 6px; }
+  .pack-actions button { white-space: nowrap; }
+  .pack-enable { color: var(--green-text); background: var(--green-bg); border-color: var(--green-border); }
+  .pack-enable:hover { border-color: var(--green); }
+  .pack-fold { color: var(--text-sec); background: transparent; }
+  .pack-count { border-radius: 999px; font-variant-numeric: tabular-nums; }
+  .pack-items {
+    margin-top: 10px;
+    padding: 0 12px;
     border: 1px solid var(--border);
-    border-radius: 9px;
-    background: var(--bg-panel);
+    border-radius: 11px;
+    background: var(--bg-sub);
+    box-shadow: var(--shadow-well);
+  }
+  .pack-items .pack-row { padding: 9px 0; }
+  .pack-items .pack-row + .pack-row { border-top: 1px solid var(--border); }
+  .pack-items .pack-heading { font-size: 13px; }
+  @media (max-width: 480px) {
+    .tabs-bar { gap: 4px; }
+    .tab-btn { flex-shrink: 0; white-space: nowrap; padding-inline: 8px; gap: 4px; }
+    .tab-btn[data-dock-tip]:not([data-dock-tip=""])::after { max-width: calc(100% + 16px); }
+    .pack-summary { flex-basis: 100%; }
+    .pack-actions { margin-inline-start: 0; justify-content: flex-start; }
+  }
+
+  /* Keep the highlight behind the contents without clipping menus or focus rings. */
+  .card, .tri-ring-card, .kpi-box, .slot-card, .route-group, .decision-card {
+    position: relative;
+    isolation: isolate;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: var(--inset-highlight), var(--shadow-card);
+    transition: border-color .18s ease;
+  }
+  .card::before, .tri-ring-card::before, .kpi-box::before,
+  .slot-card::before, .route-group::before, .decision-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: radial-gradient(260px circle at var(--spot-x, 50%) var(--spot-y, 50%), var(--spot-glow), transparent 72%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .24s var(--ease-out);
+  }
+  .card:hover::before, .tri-ring-card:hover::before, .kpi-box:hover::before,
+  .slot-card:hover::before, .route-group:hover::before, .decision-card:hover::before {
+    opacity: 1;
+  }
+  :where(.card, .tri-ring-card, .kpi-box, .slot-card, .route-group, .decision-card):hover {
+    border-color: var(--border-strong);
+  }
+  .card, .slot-card {
+    margin-bottom: 12px;
+    padding: clamp(10px, 2vw, 16px);
+    box-shadow: var(--inset-highlight), 0 0 0 2px var(--surface-tray),
+      0 0 0 3px var(--border), var(--shadow-card);
   }
   .slot-card.low-balance { border-color: var(--red-border); }
   .card-head { justify-content: space-between; margin-bottom: 10px; }
@@ -413,17 +672,22 @@
   .card-title .icon, .route-head .icon { color: var(--text-sec); }
   .card-meta { color: var(--text-sec); font-size: 11px; }
 
+  #tribodyQuotaStrip, .tri-strip, .kpi-grid {
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: var(--surface-tray);
+    box-shadow: var(--inset-highlight), var(--shadow-well);
+  }
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
+    gap: 7px;
+    padding: 6px;
   }
   .kpi-box {
     min-width: 0;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--bg-card);
+    padding: 12px;
+    overflow-wrap: anywhere;
   }
   .kpi-label, .kpi-sub { color: var(--text-sec); font-size: 11px; }
   .kpi-val {
@@ -463,10 +727,11 @@
   }
   .slot-quota-text, .slot-metrics { color: var(--text-sec); font-size: 11px; overflow-wrap: anywhere; }
   .progress-track {
-    height: 4px;
-    margin: 7px 0 10px;
+    height: 5px;
+    margin: 8px 0 11px;
     overflow: hidden;
-    border-radius: 3px;
+    border-radius: 999px;
+    box-shadow: var(--shadow-well);
     background: var(--border);
   }
   .progress-fill { height: 100%; border-radius: inherit; background: var(--blue); }
@@ -491,13 +756,19 @@
   .seg-bar {
     display: inline-flex;
     gap: 2px;
-    padding: 2px;
+    padding: 3px;
     border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--bg-sub);
+    border-radius: 12px;
+    background: var(--surface-tray);
+    box-shadow: var(--shadow-well);
   }
-  .seg-btn { min-height: 25px; padding: 3px 8px; border-color: transparent; background: transparent; color: var(--text-sec); }
-  .seg-btn.active { color: var(--text-main); background: var(--bg-card); border-color: var(--border); }
+  .seg-btn { min-height: 25px; padding: 3px 8px; border-color: transparent; background: transparent; color: var(--text-sec); box-shadow: none; }
+  .seg-btn.active {
+    color: var(--text-main);
+    background: var(--surface);
+    border-color: var(--border);
+    box-shadow: var(--inset-highlight), var(--shadow-control);
+  }
   .sub-pane { display: none; }
   .sub-pane.active { display: block; }
   .form-grid-2, .model-effort-row {
@@ -508,15 +779,14 @@
   .form-grid-2 { margin-top: 8px; }
   .model-effort-row { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
   .field-label { display: block; margin-bottom: 4px; color: var(--text-sec); font-size: 11px; }
-  .route-group, .switches-grid {
-    padding: 9px 10px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--bg-sub);
-  }
-  .route-group { margin-bottom: 8px; }
+  .route-group, .switches-grid { padding: 11px 12px; }
+  .route-group { margin-bottom: 8px; background: var(--surface-2); }
   .route-head { margin-bottom: 6px; gap: 6px; font-size: 12px; font-weight: 600; }
   .switches-grid {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface-2);
+    box-shadow: var(--shadow-well);
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 9px 12px;
@@ -573,7 +843,7 @@
     border: 1px solid var(--border-hover);
     border-radius: 7px;
     background: var(--bg-card);
-    box-shadow: 0 8px 24px #0008;
+    box-shadow: var(--overlay-shadow);
     overflow-wrap: anywhere;
   }
 
@@ -586,7 +856,8 @@
     .model-effort-row, .switches-grid { grid-template-columns: minmax(0, 1fr); }
   }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before { animation: none !important; transition: none !important; }
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+    .tab-btn:hover, .btn-primary:hover:enabled, .btn-primary:active:enabled { transform: none; }
   }
 
   .card-actions, .decision-opts, .tri-routing {
@@ -596,32 +867,26 @@
     gap: 6px;
   }
   .tri-strip {
-    margin-top: 8px;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-panel);
+    margin-top: 10px;
+    padding: 8px;
     min-width: 0;
   }
   .tri-routing { flex: 1 1 12rem; font-weight: 600; }
   .tri-routing .pill, .tri-pill { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-  .tri-strip > .card-head { margin: 0; }
+  .tri-strip > .card-head { margin: 0; padding: 2px 4px; }
   .tri-rings-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
+    gap: 8px;
   }
   .tri-strip .tri-rings-grid:not(:empty) { margin-top: 8px; }
   .tri-ring-card {
     --ring-color: var(--hub);
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: clamp(8px, 1vw, 14px);
     min-width: 0;
-    padding: 8px;
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--bg-card);
+    padding: clamp(9px, 1.2vw, 14px);
     overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
   }
@@ -653,10 +918,10 @@
   .tri-popover, .orbit-detail, dialog {
     padding: 12px;
     border: 1px solid var(--border-hover);
-    border-radius: 9px;
+    border-radius: 14px;
     background: var(--bg-panel);
     color: var(--text-main);
-    box-shadow: var(--overlay-shadow);
+    box-shadow: var(--inset-highlight), var(--overlay-shadow);
     overflow: auto;
     overscroll-behavior: contain;
   }
@@ -676,16 +941,26 @@
   .advisor-override { margin: 10px 0; color: var(--text-sec); }
   #advisorGateCard > h3 { margin-top: 12px; }
 
+  #orbitCard { background: var(--glass); }
+  #orbitCard:fullscreen::backdrop { background: var(--bg); }
   .orbit-stage {
     position: relative;
     height: clamp(240px, 34vh, 360px);
     min-width: 0;
     overflow: hidden;
     border: 1px solid var(--border);
-    border-radius: 7px;
-    background: radial-gradient(circle, var(--orbit-grid) 1px, transparent 1px) center / 20px 20px var(--orbit-surface);
+    border-radius: 11px;
+    background: radial-gradient(var(--orbit-grid) 1.1px, transparent 1.1px) center / 20px 20px var(--orbit-surface);
+    box-shadow: var(--shadow-well);
   }
-  #orbitCanvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  #orbitCanvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    touch-action: none;
+    cursor: grab;
+  }
   #orbitCanvas:active { cursor: grabbing; }
   #orbitCanvas:focus-visible { outline-offset: -3px; }
   .orbit-detail {
@@ -711,19 +986,30 @@
     gap: 3px;
     margin-top: 6px;
   }
-  .stage-charge > * { min-height: 4px; border-radius: 2px; background: var(--border); }
+  .stage-charge > * {
+    min-height: 5px;
+    border-radius: 999px;
+    background: var(--border);
+    box-shadow: var(--shadow-well);
+  }
   .stage-charge > .done { background: var(--executor); }
-  .stage-charge > :is(.active, [aria-current="step"]) { background: var(--hub); }
+  .stage-charge > :is(.active, [aria-current="step"]) {
+    background: var(--hub);
+    animation: live-pulse 2.2s ease-in-out infinite;
+  }
   #decisionsList, .decision-form, .cmd-list { display: grid; gap: 6px; }
+  #decisionsList { gap: 10px; }
   .decision-card {
-    padding: 9px 10px;
-    border: 1px solid var(--border);
-    border-inline-start: 2px solid var(--advisor);
-    border-radius: 6px;
-    background: var(--bg-sub);
+    padding: clamp(12px, 1.5vw, 18px);
+    line-height: 1.65;
     overflow-wrap: anywhere;
   }
-  .decision-opts { margin-top: 6px; }
+  .decision-opts {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    gap: 8px;
+  }
   dialog {
     position: fixed;
     inset: 0;
@@ -737,6 +1023,7 @@
   .decision-form { gap: 10px; }
   .decision-form > button { justify-self: end; }
   .cmd-dialog { width: min(500px, calc(100% - 24px)); }
+  #cmdPaletteDialog .cmd-list button { box-shadow: none; }
   .cmd-list { max-height: 50dvh; overflow-y: auto; }
   .cmd-list:not(:empty) { margin-top: 8px; }
   .cmd-list button { justify-content: flex-start; text-align: start; }
@@ -807,7 +1094,7 @@
     border-radius: 8px;
     background: var(--bg-sub);
   }
-  .transcript-modes button { background: transparent; border-color: transparent; color: var(--text-sec); }
+  .transcript-modes button { background: transparent; border-color: transparent; color: var(--text-sec); box-shadow: none; }
   .transcript-panel button[aria-pressed="true"] {
     color: var(--blue-text);
     border-color: var(--blue-border);
@@ -915,6 +1202,7 @@
     .tri-ring-card { flex-direction: column; gap: 4px; text-align: center; }
   }
   @media (max-width: 360px) {
+    .tabs-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .tri-strip .tri-rings-grid, body.view-orbit .tri-rings-grid { grid-template-columns: minmax(0, 1fr); }
     .tri-strip .tri-ring-card { flex-direction: row; text-align: start; }
     .tri-ring-card svg:not(.icon) { width: 38px; height: 38px; }
@@ -938,6 +1226,10 @@
     <symbol id="icon-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 13h8m-8 4h6"/></symbol>
     <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11Z"/></symbol>
     <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="icon-sparkles" viewBox="0 0 24 24"><path d="M10 5c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM18 2v6m-3-3h6"/><circle cx="20" cy="19" r="1"/></symbol>
+    <symbol id="icon-orbit" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(-35 12 12)"/><ellipse cx="12" cy="12" rx="11" ry="4.5" transform="rotate(35 12 12)"/><circle cx="12" cy="12" r="1.8"/></symbol>
+    <symbol id="icon-puzzle" viewBox="0 0 24 24"><path d="M5 6h4V4a2 2 0 0 1 4 0v2h4a1 1 0 0 1 1 1v4h2a2 2 0 0 1 0 4h-2v5a1 1 0 0 1-1 1h-4v-2a2 2 0 0 0-4 0v2H5a1 1 0 0 1-1-1v-5h2a2 2 0 0 0 0-4H4V7a1 1 0 0 1 1-1Z"/></symbol>
+    <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></symbol>
   </svg>
 
   <header class="top-header">
@@ -968,10 +1260,11 @@
         </section>
       </div>
       <button id="cmdPaletteBtn" type="button" class="btn-sm" title="快捷指令面板 (Ctrl+K / ⌘K)">⌘K</button>
+      <button id="particlesToggleBtn" type="button" class="btn-sm btn-particle-active" aria-pressed="true" title="开关全局微星尘与物理点击粒子"><svg class="icon" aria-hidden="true"><use href="#icon-sparkles"/></svg><span id="particlesToggleText">粒子</span></button>
       <button id="themeToggleBtn" type="button" class="btn-sm" title="切换深浅主题">主题</button>
       <button id="lanHintBtn" type="button" class="btn-sm" hidden title="副屏 / iPad 局域网监工">副屏 / LAN</button>
-      <button id="refreshAllBtn"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
-      <button id="letGeminiDispatchBtn" class="btn-primary">让 Gemini 调度</button>
+      <button id="refreshAllBtn" data-magnet="true"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>刷新全部</button>
+      <button id="letGeminiDispatchBtn" class="btn-primary" data-magnet="true">让 Gemini 调度</button>
     </div>
   </header>
 
@@ -995,7 +1288,7 @@
     </div>
     <div class="workspace-bar-row">
       <input id="globalWorkspaceInput" type="text" placeholder="选择或粘贴目标项目文件夹路径，回车自动抓取 docs/STATE.md" />
-      <button id="pickWorkspaceBtn" type="button" class="btn-primary btn-sm"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>选择文件夹</button>
+      <button id="pickWorkspaceBtn" type="button" class="btn-primary btn-sm" data-magnet="true"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>选择文件夹</button>
       <button id="bindWorkspaceBtn" type="button" class="btn-sm">抓取账本</button>
     </div>
   </section>
@@ -1023,11 +1316,12 @@
     <div id="triRingsGrid" class="tri-rings-grid"></div>
   </section>
 
-  <!-- 3 Clean Non-Overlapping Tabs -->
+  <!-- Floating Pill Dock -->
   <div class="tabs-bar">
-    <button class="tab-btn active" data-tab="tab-pool">账号与接入</button>
-    <button class="tab-btn" data-tab="tab-strategy">调度策略与直连</button>
-    <button class="tab-btn" data-tab="tab-monitor">账本与监控</button>
+    <button class="tab-btn active" data-tab="tab-pool" data-dock-tip="账号槽位与实时配额"><svg class="icon" aria-hidden="true"><use href="#icon-user"/></svg>账号与接入</button>
+    <button class="tab-btn" data-tab="tab-strategy" data-dock-tip="模型路由与稀缺顾问关口"><svg class="icon" aria-hidden="true"><use href="#icon-route"/></svg>调度策略与直连</button>
+    <button class="tab-btn" data-tab="tab-monitor" data-dock-tip="天体星象仪与状态账本"><svg class="icon" aria-hidden="true"><use href="#icon-orbit"/></svg>账本与监控</button>
+    <button class="tab-btn" data-tab="tab-plugins" data-dock-tip="9 大分类与科研插件总控"><svg class="icon" aria-hidden="true"><use href="#icon-puzzle"/></svg>插件与技能</button>
   </div>
 
   <!-- TAB 1: Accounts, Quotas & Onboarding -->
@@ -1039,7 +1333,10 @@
       </div>
       <div class="kpi-grid">
         <div class="kpi-box">
-          <div class="kpi-label">本会话实时总计</div>
+          <div class="kpi-label" style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap">
+            <span>本会话实时总计</span>
+            <button id="resetSessionTokensBtn" type="button" class="btn-sm btn-reset-mini" data-write-action title="清零本轮会话实时计数显示">清零</button>
+          </div>
           <div id="kpiSessionTotal" class="kpi-val accent">0</div>
           <div id="kpiSessionInOut" class="kpi-sub">入 0 · 出 0</div>
         </div>
@@ -1422,6 +1719,16 @@
     </div>
   </div>
 
+  <div id="tab-plugins" class="tab-pane">
+    <div class="pack-toolbar">
+      <span>修改后对新开启的对话立即生效；核心底座已锁定防误关</span>
+      <button id="refreshSkillPacksBtn" type="button">刷新状态</button>
+    </div>
+    <p id="skillPacksReadOnly" class="pack-readonly">局域网只读模式，无法切换插件与技能。</p>
+    <p id="skillPacksStatus" role="status"></p>
+    <div id="skillPacksList"></div>
+  </div>
+
   <dialog id="taskTranscriptDrawer" role="dialog" aria-label="工蜂实时进展聊天框" hidden>
     <div id="taskTranscriptBackdrop" aria-hidden="true" hidden></div>
     <div class="transcript-panel">
@@ -1487,7 +1794,7 @@
   <footer class="system-footer">
     <span class="system-state"><span id="systemDot" class="status-dot" aria-hidden="true"></span><span id="systemState">Connecting</span></span>
     <span class="footer-divider" aria-hidden="true">|</span>
-    <span id="footerVersionText">v1.5.2</span>
+    <span id="footerVersionText">v1.6.0</span>
     <span class="footer-divider" aria-hidden="true">|</span>
     <span>Last Updated: <time id="lastUpdated">--:--:--</time></span>
   </footer>
@@ -1586,7 +1893,7 @@
       tasks: [],
       ide_workspaces: [],
       newly_opened_workspaces: [],
-      server_meta: { version: "1.5.2", stale_process: false },
+      server_meta: { version: "1.6.0", stale_process: false },
       operation: reason ? { ok: false, error: reason } : undefined
     };
   }
@@ -1717,7 +2024,7 @@
       try {
         const initRes = await sendPostMessageRpc("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "gpt-swarm-console", version: "1.5.2" },
+          appInfo: { name: "gpt-swarm-console", version: "1.6.0" },
           appCapabilities: { availableDisplayModes: ["inline"] }
         }, 5000);
         syncHostTheme(initRes?.hostContext?.theme);
@@ -1939,13 +2246,72 @@
       .toLocaleTimeString("en-GB", { hour12: false });
   }
 
+  const lastRawSession = { inTok: 0, outTok: 0 };
+  let baseIn = 0, baseOut = 0;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("swarm_session_tok_base"));
+    if (Number.isSafeInteger(saved?.baseIn) && saved.baseIn >= 0 &&
+        Number.isSafeInteger(saved.baseOut) && saved.baseOut >= 0) {
+      baseIn = saved.baseIn;
+      baseOut = saved.baseOut;
+    }
+  } catch (_) {} // 存储不可用或数据损坏时使用内存基线。
+
+  function setSessionBase(inTok, outTok) {
+    baseIn = inTok;
+    baseOut = outTok;
+    try {
+      sessionStorage.setItem("swarm_session_tok_base", JSON.stringify({ baseIn, baseOut }));
+    } catch (_) {}
+  }
+
+  const reduceKpiMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  function updateKpi(element, value) {
+    const text = fmtTokens(value);
+    if (element.textContent === text) return;
+    element.textContent = text;
+    if (!reduceKpiMotion?.matches) {
+      element.animate?.({
+        opacity: [0.55, 1],
+        transform: ["translateY(3px)", "translateY(0)"]
+      }, { duration: 200, easing: "ease-out" });
+    }
+  }
+
+  const resetBtn = document.getElementById("resetSessionTokensBtn");
+  function sessionResetReadOnly() {
+    return document.body.classList.contains("lan-readonly") ||
+      (typeof isReadOnlyLan !== "undefined" && isReadOnlyLan);
+  }
+
+  resetBtn.disabled = sessionResetReadOnly();
+  resetBtn.addEventListener("click", () => {
+    if (sessionResetReadOnly()) return;
+    setSessionBase(lastRawSession.inTok, lastRawSession.outTok);
+    updateKpi(document.getElementById("kpiSessionTotal"), 0);
+    document.getElementById("kpiSessionInOut").textContent = "入 0 · 出 0";
+    const rect = resetBtn.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    window.SwarmParticlesFX?.burst(cx, cy, { preset: "spark", count: 18 });
+    if (typeof showToast === "function") showToast("已清零本轮实时 Token 计数");
+  });
+
   function renderKpis(sum) {
+    const rawIn = Number(sum.session_in_tokens) || 0;
+    const rawOut = Number(sum.session_out_tokens) || 0;
+    lastRawSession.inTok = rawIn;
+    lastRawSession.outTok = rawOut;
+    if (rawIn < baseIn || rawOut < baseOut) setSessionBase(0, 0);
+    const dispIn = Math.max(0, rawIn - baseIn);
+    const dispOut = Math.max(0, rawOut - baseOut);
+    const dispTotal = dispIn + dispOut;
+    resetBtn.disabled = sessionResetReadOnly();
     document.getElementById("aggCountLabel").textContent = `已汇总 ${sum.connected_slots}/${sum.total_slots} 个可用账号`;
-    document.getElementById("kpiSessionTotal").textContent = fmtTokens(sum.session_total_tokens);
-    document.getElementById("kpiSessionInOut").textContent = `入 ${fmtTokens(sum.session_in_tokens)} · 出 ${fmtTokens(sum.session_out_tokens)}`;
-    document.getElementById("kpiToday").textContent = fmtTokens(sum.today_tokens);
-    document.getElementById("kpiWeek").textContent = fmtTokens(sum.week_tokens);
-    document.getElementById("kpiLife").textContent = fmtTokens(sum.lifetime_tokens);
+    updateKpi(document.getElementById("kpiSessionTotal"), dispTotal);
+    document.getElementById("kpiSessionInOut").textContent = `入 ${fmtTokens(dispIn)} · 出 ${fmtTokens(dispOut)}`;
+    updateKpi(document.getElementById("kpiToday"), sum.today_tokens);
+    updateKpi(document.getElementById("kpiWeek"), sum.week_tokens);
+    updateKpi(document.getElementById("kpiLife"), sum.lifetime_tokens);
   }
 
   function fmtBalanceNum(val) {
@@ -3901,7 +4267,9 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
   };
   const visible = () => !!canvas && !document.hidden && canvas.offsetParent !== null;
   const nodeById = id => nodes.find(node => node.id === id);
-  const animating = () => !!reset || (nodes.length > 0 && !paused) || nodes.some(node => node.active || (node.satellites || []).length) || events.some(event => event.active);
+  const animating = () => !!reset || (nodes.length > 0 && (!paused ||
+    nodes.some(node => node.active || (node.satellites || []).length) ||
+    links.some(link => link.active) || events.some(event => event.active)));
   function wake() {
     if (!ctx || !visible()) return;
     if (!frame) frame = requestAnimationFrame(tick);
@@ -3918,30 +4286,80 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
   function color(node) { return node.color || fallback[node.id] || "#6688aa"; }
   function baseOf(node) { return bases[node.id] || [0, 0, 0]; }
   function nodePoint(node) { return project(baseOf(node)); }
-  function drawGrid() {
-    ctx.fillStyle = theme === "light" ? "#f3f7fc" : "#070c17";
-    ctx.fillRect(0, 0, width, height);
-    ctx.strokeStyle = theme === "light" ? "rgba(57,105,153,.11)" : "rgba(113,156,212,.12)";
-    for (let row = -3; row <= 3; row++) {
+  function drawSky() {
+    ctx.clearRect(0, 0, width, height);
+    const x = width / 2, y = height * .53, r = Math.min(width, height) * .5;
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, r);
+    halo.addColorStop(0, theme === "light" ? "rgba(52,100,214,0.05)" : "rgba(65,118,237,0.09)");
+    halo.addColorStop(1, "rgba(52,100,214,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  function drawStandby() {
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    const r = Math.min(width * .43, height * .61);
+    ctx.strokeStyle = theme === "light" ? "#5273a1" : "#97b9e8";
+    ctx.lineWidth = .85;
+    ctx.setLineDash([3, 5]);
+    for (let i = -1; i <= 1; i++) {
+      ctx.globalAlpha = .23 - Math.abs(i) * .06;
       ctx.beginPath();
-      for (let col = -4; col <= 4; col++) {
-        const p = project([col * 95, row * 58, 110]);
-        ctx.lineTo(p.x, p.y);
-      }
+      ctx.ellipse(0, 0, r * (.89 + i * .11), r * (.49 - i * .08), i * .38, 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.globalAlpha = 1;
+    ctx.font = "500 13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = theme === "light" ? "#526886" : "#adbed5";
+    ctx.fillText("天体星象仪待命 · 等待三体协同信号", 0, 0, Math.max(1, width - 18));
+    ctx.restore();
   }
-  function orbitRing(center, radius, colorValue, alpha) {
+  function drawCompass() {
+    const rx = Math.min(width * .43, height * .59) * zoom;
+    const ry = rx * (.51 - Math.sin(pitch) * .19);
+    ctx.save();
+    ctx.translate(width / 2, height * .53);
+    ctx.strokeStyle = theme === "light" ? "#496b99" : "#94b6e4";
+    ctx.fillStyle = theme === "light" ? "#4a607d" : "#adc0d9";
+    ctx.font = "10px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = .8;
+    ctx.globalAlpha = .24;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let deg = 0; deg < 360; deg += 15) {
+      const a = deg * Math.PI / 180 - yaw, x = Math.cos(a), y = Math.sin(a);
+      const major = deg % 90 === 0;
+      const len = major ? 8 : 3.5;
+      ctx.globalAlpha = major ? .78 : .42;
+      ctx.beginPath();
+      ctx.moveTo(rx * x, ry * y);
+      ctx.lineTo((rx - len) * x, (ry - len) * y);
+      ctx.stroke();
+      if (major) ctx.fillText(deg + "°", (rx + 16) * x, (ry + 11) * y);
+    }
+    ctx.restore();
+  }
+  function orbitRing(center, radius, colorValue, alpha, dashed = false) {
+    ctx.save();
+    ctx.lineWidth = .85;
+    if (dashed) ctx.setLineDash([3, 4]);
     ctx.beginPath();
     for (let i = 0; i <= 72; i++) {
       const a = i / 72 * Math.PI * 2;
-      const p = project([center[0] + Math.cos(a) * radius, center[1] + Math.sin(a) * radius * .72, center[2] + Math.sin(a) * 5]);
+      const p = project([center[0] + Math.cos(a) * radius, center[1] + Math.sin(a) * radius * .72, center[2] + Math.sin(a) * (dashed ? 5 : 19)]);
       if (!i) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
     }
     ctx.strokeStyle = colorValue;
     ctx.globalAlpha = alpha;
     ctx.stroke();
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
   function satellitePoint(node, sat, index, time) {
     const center = baseOf(node), total = Math.max(1, node.satellites.length);
@@ -3957,32 +4375,51 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
     return { a, b, c: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 35 - offset } };
   }
   function arcColor(event) {
-    if (event.kind === "receipt" || event.target === "hub") return "#48dda5";
-    if (event.kind === "consult" || event.kind === "gate" || event.target === "advisor") return "#ffb05d";
-    return "#58c9ff";
+    const light = theme === "light";
+    if (event.kind === "receipt" || event.target === "hub") return light ? "#118374" : "#62d3af";
+    if (event.kind === "consult" || event.kind === "gate" || event.target === "advisor") return light ? "#b77727" : "#ecb771";
+    return light ? "#356cc4" : "#79b8f5";
+  }
+  function arcPoint({ a, b, c }, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * a.x + 2 * u * t * c.x + t * t * b.x,
+      y: u * u * a.y + 2 * u * t * c.y + t * t * b.y
+    };
   }
   function drawArc(arc, colorValue, active, time, alpha) {
+    ctx.save();
     ctx.beginPath();
     ctx.moveTo(arc.a.x, arc.a.y);
     ctx.quadraticCurveTo(arc.c.x, arc.c.y, arc.b.x, arc.b.y);
     ctx.strokeStyle = colorValue;
     ctx.globalAlpha = alpha;
-    ctx.lineWidth = active ? 1.6 : 1;
+    ctx.lineWidth = active ? 1.3 : .85;
     ctx.stroke();
-    ctx.globalAlpha = 1;
     if (active) {
       const t = (time / 1500) % 1;
-      const u = 1 - t;
-      const x = u * u * arc.a.x + 2 * u * t * arc.c.x + t * t * arc.b.x;
-      const y = u * u * arc.a.y + 2 * u * t * arc.c.y + t * t * arc.b.y;
+      const head = arcPoint(arc, t);
+      let prev = head;
+      ctx.lineCap = "round";
+      for (let i = 1; i <= 5 && t > (i - 1) * .032; i++) {
+        const tail = arcPoint(arc, Math.max(0, t - i * .032));
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(tail.x, tail.y);
+        ctx.globalAlpha = (6 - i) * .15;
+        ctx.lineWidth = (6 - i) * .6;
+        ctx.stroke();
+        prev = tail;
+      }
+      ctx.globalAlpha = 1;
       ctx.beginPath();
-      ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+      ctx.arc(head.x, head.y, 2.6, 0, Math.PI * 2);
       ctx.fillStyle = colorValue;
       ctx.shadowColor = colorValue;
-      ctx.shadowBlur = 11;
+      ctx.shadowBlur = 6;
       ctx.fill();
-      ctx.shadowBlur = 0;
     }
+    ctx.restore();
   }
   function drawLinks(time) {
     links.forEach(link => {
@@ -3996,6 +4433,15 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
   }
   function drawPlanet(node, point, radius, time) {
     const colorValue = color(node), accent = node.accent || colorValue;
+    ctx.save();
+    const breath = .5 + .5 * Math.sin(time * .002 + baseOf(node)[0]);
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, radius + 3 + breath * 3, 0, Math.PI * 2);
+    ctx.strokeStyle = colorValue;
+    ctx.lineWidth = .9;
+    ctx.globalAlpha = .18 + .19 * breath;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
     if (node.active) {
       for (let i = 0; i < 2; i++) {
         const phase = (time / 1700 + i * .5) % 1;
@@ -4012,43 +4458,74 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
     ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
     const gradient = ctx.createRadialGradient(point.x - radius * .34, point.y - radius * .42, radius * .05,
       point.x, point.y, radius * 1.12);
-    gradient.addColorStop(0, accent);
-    gradient.addColorStop(.3, colorValue);
-    gradient.addColorStop(1, theme === "light" ? "#29415d" : "#101b2b");
+    gradient.addColorStop(0, "#e6f1ff");
+    gradient.addColorStop(.26, accent);
+    gradient.addColorStop(.58, colorValue);
+    gradient.addColorStop(1, theme === "light" ? "#395373" : "#223248");
     ctx.fillStyle = gradient;
     ctx.shadowColor = colorValue;
-    ctx.shadowBlur = 22;
+    ctx.shadowBlur = 8;
     ctx.fill();
     ctx.shadowBlur = 0;
-    ctx.save();
     ctx.beginPath();
     ctx.arc(point.x, point.y, radius * .98, 0, Math.PI * 2);
     ctx.clip();
-    ctx.strokeStyle = theme === "light" ? "rgba(255,255,255,.52)" : "rgba(218,237,255,.32)";
-    ctx.lineWidth = .75;
+    ctx.strokeStyle = "rgba(235,246,255,.23)";
+    ctx.lineWidth = .65;
     for (let lat = -2; lat <= 2; lat++) {
       ctx.beginPath();
-      ctx.ellipse(point.x, point.y, radius * Math.sqrt(1 - lat * lat * .09), radius * .25,
+      ctx.ellipse(point.x, point.y + lat * radius * .31, radius * Math.sqrt(1 - lat * lat * .0961), radius * .14,
         0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    for (let lon = -2; lon <= 2; lon++) {
+    for (let lon = 1; lon <= 2; lon++) {
       ctx.beginPath();
-      ctx.ellipse(point.x, point.y, radius * (.17 + Math.abs(lon) * .08), radius,
+      ctx.ellipse(point.x, point.y, radius * lon * .36, radius,
         0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    ctx.restore();
     ctx.beginPath();
     ctx.ellipse(point.x - radius * .21, point.y - radius * .36, radius * .23, radius * .1, -.55, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255,255,255,.38)";
+    ctx.fillStyle = "rgba(255,255,255,.26)";
     ctx.fill();
+    ctx.restore();
+  }
+  function drawLabel({ node, point, radius }, labels) {
+    const label = node.role_zh || node.name || node.id;
+    const light = theme === "light";
+    ctx.save();
+    ctx.font = "600 12px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const half = Math.min(ctx.measureText(label).width / 2 + 10, Math.max(11, width / 2 - 4));
+    const x = Math.max(half + 3, Math.min(width - half - 3, point.x));
+    const below = point.y + radius + 19, above = point.y - radius - 19;
+    const overlaps = y => labels.some(other => Math.abs(x - other.x) < half + other.half + 3 && Math.abs(y - other.y) < 25)
+      || hits.some(hit => hit.type === "planet" && hit.node !== node &&
+        Math.abs(x - hit.point.x) < half + hit.radius && Math.abs(y - hit.point.y) < 11 + hit.radius);
+    const y = below + 11 > height || (above > 11 && overlaps(below) && !overlaps(above)) ? above : below;
+    labels.push({ x, y, half });
+    ctx.beginPath();
+    ctx.arc(x + half - 11, y, 11, -Math.PI / 2, Math.PI / 2);
+    ctx.arc(x - half + 11, y, 11, Math.PI / 2, Math.PI * 1.5);
+    ctx.closePath();
+    ctx.fillStyle = light ? "rgba(255,255,255,.91)" : "rgba(31,35,43,.9)";
+    ctx.fill();
+    ctx.strokeStyle = light ? "rgba(70,89,115,.25)" : "rgba(212,228,250,.27)";
+    ctx.lineWidth = .85;
+    ctx.stroke();
+    ctx.fillStyle = light ? "#223448" : "#edf3fb";
+    ctx.fillText(label, x, y, 2 * half - 18);
+    ctx.restore();
   }
   function draw(time) {
     if (!ctx || !width || !height) return;
     ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
-    drawGrid();
-    nodes.forEach(node => orbitRing(baseOf(node), 67 + (Number(node.radius) || 1) * 5, color(node), .26));
+    drawSky();
+    hits = [];
+    if (!nodes.length) return drawStandby();
+    drawCompass();
+    nodes.forEach(node => orbitRing(baseOf(node), 67 + (Number(node.radius) || 1) * 5, color(node), .31, true));
     nodes.forEach(node => (node.satellites || []).length && orbitRing(baseOf(node), 52 + (Number(node.radius) || 1) * 7, color(node), .38));
     drawLinks(time);
     const objects = [];
@@ -4061,23 +4538,18 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
       });
     });
     objects.sort((a, b) => b.z - a.z);
-    hits = [];
     objects.forEach(item => {
       const chosen = selected && selected.nodeId === item.node.id && (item.type === "planet"
         ? !selected.taskId : selected.taskId === (item.sat.task_id || item.sat.id));
       if (item.type === "planet") {
         drawPlanet(item.node, item.point, item.radius, time);
-        ctx.font = "600 12px system-ui, sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillStyle = theme === "light" ? "#26364a" : "#e5eef9";
-        ctx.fillText(item.node.role_zh || item.node.name || item.node.id, item.point.x, item.point.y + item.radius + 17);
         hits.push({ ...item, hitRadius: item.radius + 8 });
       } else {
         ctx.beginPath();
         ctx.arc(item.point.x, item.point.y, item.radius, 0, Math.PI * 2);
         ctx.fillStyle = item.node.accent || color(item.node);
         ctx.shadowColor = color(item.node);
-        ctx.shadowBlur = 13;
+        ctx.shadowBlur = 5;
         ctx.fill();
         ctx.shadowBlur = 0;
         hits.push({ ...item, hitRadius: Math.max(9, item.radius + 4) });
@@ -4090,6 +4562,8 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
         ctx.stroke();
       }
     });
+    const labels = [];
+    objects.forEach(item => { if (item.type === "planet") drawLabel(item, labels); });
   }
   function stepReset(time) {
     if (!reset) return;
@@ -4178,6 +4652,9 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
       selected = hit && { nodeId: hit.node.id, taskId: hit.sat?.task_id || hit.sat?.id };
       renderDetail();
       draw(now());
+      if (hit && event.type !== "pointercancel") {
+        window.SwarmParticlesFX?.burst(event.clientX, event.clientY, { preset: "spark", count: 16 });
+      }
     }
     dragging = null;
   }
@@ -4256,7 +4733,589 @@ function createOrbitController({ canvas, detailEl, pauseBtn, resetBtn, onSelectT
 }
 window.SwarmOrbit = { create: createOrbitController };
 
+  // Plugin inventory is loaded on first use. Only a running operation needs polling.
+  (() => {
+    const list = document.getElementById("skillPacksList");
+    const status = document.getElementById("skillPacksStatus");
+    const refresh = document.getElementById("refreshSkillPacksBtn");
+    const readOnlyHint = document.getElementById("skillPacksReadOnly");
+    const readOnlyMessage = "当前为局域网只读监工模式，插件与技能管理仅限本机操作。";
+    const expanded = new Map();
+    let active = false;
+    let busy = false;
+    let categories = null;
+    let operationId = null;
+    let pollTimer = null;
+
+    function isReadOnly() {
+      return window.__lanInfo?.client_read_only === true || document.body.classList.contains("lan-readonly");
+    }
+
+    async function callPluginApi(args, timeoutMs = 8000) {
+      if (transportMode === "mcp_app") {
+        return callServerTool("app_manage_tribody", args, timeoutMs);
+      }
+      if (transportMode !== "http") throw new Error("尚未连接后端，请稍后刷新状态。");
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch("/api/tool", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "app_manage_tribody", arguments: args }),
+          signal: controller.signal
+        });
+        const json = await response.json();
+        const result = json.structuredContent || json;
+        if (!response.ok) throw new Error(result.error || "HTTP " + response.status);
+        return result;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    function updateControls() {
+      const readOnly = isReadOnly();
+      readOnlyHint.classList.toggle("visible", readOnly);
+      refresh.disabled = readOnly || busy || !!operationId;
+      list.querySelectorAll("[data-write-action]").forEach(button => {
+        button.disabled = readOnly || busy || !!operationId;
+      });
+    }
+
+    function showStatus(message, error = false) {
+      status.textContent = message;
+      status.classList.toggle("error", error);
+    }
+
+    function writeButton(label, enabled, title) {
+      return `<button type="button" data-write-action data-enable="${enabled}"
+        class="${enabled ? "pack-enable" : "btn-danger"}" aria-label="${esc(label)} · ${esc(title)}">${esc(label)}</button>`;
+    }
+
+    function groupControls(category) {
+      if (category.locked) return '<span class="pill pill-blue">🔒 常开保护</span>';
+      if (category.state === "partial") {
+        return writeButton("全部开启", true, category.title) + writeButton("全部关闭", false, category.title);
+      }
+      if (category.state === "on") return writeButton("一键关闭整组", false, category.title);
+      if (category.state === "off") {
+        return '<span class="pill">已休眠</span>' + writeButton("一键开启整组", true, category.title);
+      }
+      return "";
+    }
+
+    function foldLabel(open, count) {
+      return `${open ? "▴ 收起细分" : "▾ 展开细分"} (${count})`;
+    }
+
+    function renderItem(item, index, locked) {
+      const control = locked || item.locked
+        ? '<span class="pill pill-blue">🔒 外部托管/保护</span>'
+        : writeButton(item.enabled ? "关闭" : "开启", !item.enabled, item.title);
+      const desc = item.desc === item.title ? "可单独切换，也可随分类一起开关" : item.desc;
+      return `<div class="pack-row" data-item="${index}">
+        <div class="pack-summary">
+          <div class="pack-heading"><strong>${esc(item.title)}</strong>
+            <span class="pill">${esc(item.skill_count)} 个技能</span>
+          </div>
+          <p>${esc(desc)}</p>
+        </div>
+        <div class="pack-actions">
+          <span class="pill ${item.enabled ? "pill-green" : ""}">${item.enabled ? "已开启" : "已关闭"}</span>
+          ${control}
+        </div>
+      </div>`;
+    }
+
+    function renderCategories() {
+      list.innerHTML = categories.map((category, index) => {
+        const open = expanded.get(category.id) ?? (category.expanded_by_default === true);
+        const items = category.items;
+        const partial = category.state === "partial";
+        const on = category.state === "on";
+        const label = partial ? "部分开启" : on ? "已开启" : "已关闭";
+        const tone = partial ? "pill-amber" : on ? "pill-green" : "";
+        return `<section class="card" data-category="${index}">
+          <div class="pack-row">
+            <div class="pack-summary">
+              <div class="pack-heading"><strong>${esc(category.icon)} ${esc(category.title)}</strong>
+                <span class="pill pack-count ${tone}">${esc(category.enabled_count)}/${esc(category.total_count)} ${label}</span>
+              </div>
+              <p>${esc(category.subtitle)}</p>
+            </div>
+            <div class="pack-actions">
+              ${groupControls(category)}
+              <button type="button" class="pack-fold" aria-expanded="${open}" aria-controls="pack-items-${index}">
+                ${foldLabel(open, items.length)}
+              </button>
+            </div>
+          </div>
+          <div class="pack-items" id="pack-items-${index}" ${open ? "" : "hidden"}>
+            ${items.map((item, i) => renderItem(item, i, category.locked)).join("") || "暂无细分项"}
+          </div>
+        </section>`;
+      }).join("") || "暂无插件与技能";
+    }
+
+    list.addEventListener("click", event => {
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+      const card = button.closest("[data-category]");
+      const category = categories[card.dataset.category];
+      if (button.classList.contains("pack-fold")) {
+        const items = card.querySelector(".pack-items");
+        const open = items.hidden;
+        expanded.set(category.id, open);
+        items.hidden = !open;
+        button.setAttribute("aria-expanded", String(open));
+        button.textContent = foldLabel(open, category.items.length);
+        return;
+      }
+      const row = button.closest("[data-item]");
+      const target = row ? category.items[row.dataset.item] : category;
+      if (!target.locked) applyPack(target.id, button.dataset.enable === "true", category);
+    });
+
+    async function runRequest(request) {
+      if (!active || busy) return;
+      busy = true;
+      updateControls();
+      try {
+        const result = await request();
+        if (!result?.ok) throw new Error(result?.error || result?.operation?.error || "请求失败，请刷新状态。");
+        if (result.status === "running" && result.operation_id) {
+          operationId = result.operation_id;
+          const progress = result.total_count == null ? "" : ` · ${result.completed_count}/${result.total_count}`;
+          showStatus((result.message || "正在切换插件与技能") + progress);
+          if (active) pollTimer = setTimeout(pollStatus, 1000);
+          return;
+        }
+        if (!["completed", "failed"].includes(result.status) || !Array.isArray(result.categories)) {
+          throw new Error("未收到插件分类，请刷新状态。");
+        }
+        operationId = null;
+        categories = result.categories;
+        renderCategories();
+        const failed = result.status === "failed";
+        const message = result.updated_at
+          ? "状态更新于 " + new Date(result.updated_at * 1000).toLocaleTimeString("zh-CN")
+          : result.message;
+        showStatus(result.error || message || (failed ? "切换失败" : "状态已更新"), failed);
+      } catch (error) {
+        operationId = null;
+        showStatus(error.name === "AbortError" ? "请求超时，请刷新状态。" : error.message, true);
+      } finally {
+        busy = false;
+        updateControls();
+      }
+    }
+
+    function loadInventory(forceRefresh) {
+      if (isReadOnly()) {
+        updateControls();
+        return showStatus(readOnlyMessage, false);
+      }
+      if (busy || operationId || !active) return;
+      showStatus("正在读取插件与技能状态…");
+      runRequest(() => callPluginApi({ action: "pack_inventory", override: forceRefresh }));
+    }
+
+    function pollStatus() {
+      pollTimer = null;
+      if (!active || !operationId) return;
+      runRequest(() => callPluginApi({ action: "pack_status", operation_id: operationId }));
+    }
+
+    function applyPack(targetId, enabled, category) {
+      if (!active || busy || operationId || isReadOnly() || category.locked) return;
+      if (!enabled && category.confirm_hint && !window.confirm(category.confirm_hint)) return;
+      showStatus("正在提交切换请求…");
+      runRequest(() => callPluginApi({ action: "pack_apply", target_id: targetId, enabled }));
+    }
+
+    refresh.addEventListener("click", () => loadInventory(true));
+    window.onPluginTabActivated = () => {
+      if (active) return;
+      active = true;
+      updateControls();
+      if (isReadOnly()) return showStatus(readOnlyMessage, false);
+      if (busy) return;
+      if (operationId) pollStatus();
+      else if (!categories) loadInventory(false);
+    };
+    window.onPluginTabDeactivated = () => {
+      active = false;
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    };
+  })();
+
+;(function () {
+  "use strict";
+  if (window.SwarmParticlesFX) return;
+
+  const TAU = 2 * Math.PI;
+  const random = (lo, hi) => lo + Math.random() * (hi - lo);
+  const controls = 'button, .tab-btn, .seg-btn, .switch, input[type="checkbox"]';
+  const cards = ".card, .tri-ring-card, .kpi-box, .slot-card, .route-group, .workspace-bar, .tri-strip";
+  const disabled = ':disabled, [disabled], [aria-disabled="true"], .disabled';
+  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const palettes = {
+    light: {
+      dust: ["#586a98", "#328c89", "#b48742"],
+      spark: ["#3667ce", "#128c89", "#cd8d2d"],
+      warm: ["#b96328", "#d99531", "#b97936"],
+      ink: ["#242d3a", "#374253", "#426ba6"]
+    },
+    dark: {
+      dust: ["#d9e3ed", "#759df2", "#62caba"],
+      spark: ["#7aa6ff", "#53cebd", "#f0b962"],
+      warm: ["#ed935c", "#e7b46b", "#f5ca89"],
+      ink: ["#edf1f6", "#c5cfdd", "#85b8ef"]
+    }
+  };
+  let enabled = true;
+  try { enabled = localStorage.getItem("swarm_particles_on") !== "0"; } catch (_) {}
+  let theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  let canvas, ctx, width = 0, height = 0, frame = 0, last = 0, awakeUntil = 0;
+  let pointer = false, mouseX = 0, mouseY = 0, pointerDirty = false;
+  let magnet = null, corner = 0, live = 0;
+  const dust = [], pool = [], motes = [];
+  const running = () => enabled && !document.hidden && !motion.matches && !!ctx;
+
+  function wake() {
+    if (!running()) return;
+    awakeUntil = performance.now() + 4000;
+    if (!frame) frame = requestAnimationFrame(tick);
+  }
+
+  function resize() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    width = Math.max(1, window.innerWidth);
+    height = Math.max(1, window.innerHeight);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+    pointerDirty = pointer;
+    wake();
+  }
+
+  function syncActivity() {
+    if (running()) {
+      resize();
+      return;
+    }
+    if (frame) cancelAnimationFrame(frame);
+    frame = last = live = motes.length = 0;
+    magnet = null;
+    pointer = pointerDirty = false;
+    for (const p of dust) p.tx = p.ty = 0;
+    ctx?.clearRect(0, 0, width, height);
+  }
+
+  function setEnabled(on) {
+    enabled = !!on;
+    try { localStorage.setItem("swarm_particles_on", enabled ? "1" : "0"); } catch (_) {}
+    syncActivity();
+  }
+
+  function syncTheme(next) {
+    theme = next === "light" ? "light" : "dark";
+    wake();
+  }
+
+  function dot(x, y, radius, color, alpha) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, TAU);
+    ctx.fill();
+  }
+
+  function drawDust(dt, palette) {
+    const low = theme === "light" ? .14 : .16;
+    const amplitude = theme === "light" ? .12 : .13;
+    for (const p of dust) {
+      p.x = (1 + p.x + p.vx * dt / width) % 1;
+      p.y = (1 + p.y + p.vy * dt / height) % 1;
+      p.phase += p.rate * dt;
+      const x = p.x * width, y = p.y * height;
+      const dx = mouseX - x, dy = mouseY - y;
+      const pull = pointer ? 1 / (p.magnetism * (1 + (dx * dx + dy * dy) / 40000)) : 0;
+      p.tx += (dx * pull - p.tx) * dt / p.ease;
+      p.ty += (dy * pull - p.ty) * dt / p.ease;
+      dot(x + p.tx, y + p.ty, p.r, palette.dust[p.tint], low + amplitude * (1 + Math.sin(p.phase)));
+    }
+  }
+
+  // Reuse a bounded pool, including one expanding wave per burst.
+  function burst(x, y, opts = {}) {
+    if (!running() || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const preset = opts?.preset === "spark" || opts?.preset === "warm" ? opts.preset : "ink";
+    const count = Number.isFinite(opts?.count) ? Math.min(26, Math.max(1, Math.floor(opts.count))) : Math.floor(random(18, 27));
+    if (live + count > 208) {
+      const drop = live + count - 208;
+      pool.push(...pool.splice(0, drop));
+      live -= drop;
+    }
+    for (let i = 0; i < count; i++) {
+      const p = pool[live] || (pool[live] = {});
+      live++;
+      const angle = random(-Math.PI - .38, .38), speed = random(2.2, 6.8);
+      p.x = x;
+      p.y = y;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed;
+      p.ring = i === 0;
+      p.star = i % (preset === "ink" ? 8 : 3) === 1;
+      p.r = p.star ? random(3, 5.4) : random(1.2, 2.6);
+      p.angle = random(0, TAU);
+      p.spin = random(-.15, .15);
+      p.age = 0;
+      p.life = Math.floor(random(34, 53));
+      p.preset = preset;
+      p.tint = preset === "ink" && Math.random() < .86 ? i % 2 : i % 3;
+    }
+    wake();
+  }
+
+  function sparkle(p, radius, color, alpha) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.angle);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, -radius);
+    const k = radius * .14;
+    ctx.quadraticCurveTo(k, -k, radius, 0);
+    ctx.quadraticCurveTo(k, k, 0, radius);
+    ctx.quadraticCurveTo(-k, k, -radius, 0);
+    ctx.quadraticCurveTo(-k, -k, 0, -radius);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawBursts(dt, palette) {
+    for (let i = live - 1; i >= 0; i--) {
+      const p = pool[i];
+      const before = Math.floor(p.age);
+      p.age += dt;
+      if (p.age >= p.life) {
+        pool[i] = pool[--live];
+        pool[live] = p;
+        continue;
+      }
+      const fade = (1 - p.age / p.life) ** 3;
+      const color = palette[p.preset][p.tint];
+      if (p.ring) {
+        ctx.globalAlpha = .52 * fade;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = .8;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3 + 38 * (1 - fade), 0, TAU);
+        ctx.stroke();
+        continue;
+      }
+      // Integrate in 60 Hz units, independent of display refresh rate.
+      for (let step = before; step < Math.floor(p.age); step++) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vx *= .93;
+        p.vy *= .93;
+        p.vy += .13;
+        p.angle += p.spin;
+      }
+      const radius = p.r * (.25 + .75 * fade);
+      if (p.star) sparkle(p, radius, color, fade);
+      else dot(p.x, p.y, radius, color, fade);
+    }
+  }
+
+  function setMagnet(next) {
+    if (next === magnet) return;
+    for (const p of motes) p.leaving = true;
+    magnet = next;
+    if (!magnet) return;
+    corner = parseFloat(getComputedStyle(magnet).borderTopLeftRadius) || 0;
+    const count = Math.floor(random(10, 13));
+    for (let i = 0; i < count; i++) {
+      motes.push({
+        progress: (i + Math.random() * .6) / count, phase: random(0, TAU),
+        gap: random(26, 42), speed: random(.14, .26), r: random(.9, 1.8),
+        alpha: .12, tint: i % 3, leaving: false
+      });
+    }
+  }
+
+  // Walk two symmetric halves of the rounded perimeter at a uniform speed.
+  function followEdge(p, box, dt) {
+    const r = Math.min(corner, box.width / 2, box.height / 2);
+    const w = box.width - 2 * r, h = box.height - 2 * r;
+    const arc = Math.PI / 2 * (r + 7), half = w + h + 2 * arc;
+    p.progress = (p.progress + p.speed * dt / (2 * half)) % 1;
+    const side = p.progress < .5 ? 1 : -1;
+    const s = p.progress * 2 * half % half;
+    let x, y, angle;
+    if (s < w) {
+      x = s - w / 2; y = -h / 2; angle = -Math.PI / 2;
+    } else if (s < w + arc) {
+      x = w / 2; y = -h / 2; angle = (s - w - arc) / arc * Math.PI / 2;
+    } else if (s < w + arc + h) {
+      x = w / 2; y = s - w - arc - h / 2; angle = 0;
+    } else {
+      x = w / 2; y = h / 2; angle = (s - w - arc - h) / arc * Math.PI / 2;
+    }
+    p.nx = side * Math.cos(angle);
+    p.ny = side * Math.sin(angle);
+    p.x = box.left + box.width / 2 + side * x + p.nx * (r + p.gap);
+    p.y = box.top + box.height / 2 + side * y + p.ny * (r + p.gap);
+    p.phase += .036 * dt;
+    p.gap += (7 + 3 * Math.sin(p.phase) - p.gap) * .095 * dt;
+    p.alpha += (.62 - p.alpha) * .13 * dt;
+  }
+
+  function drawMagnets(dt, palette) {
+    const box = magnet?.getBoundingClientRect();
+    if (magnet && (!box.width || !box.height || magnet.closest(disabled))) setMagnet(null);
+    for (let i = motes.length - 1; i >= 0; i--) {
+      const p = motes[i];
+      if (p.leaving) {
+        p.alpha *= .9 ** dt;
+        if (p.alpha < .015 || p.x == null) {
+          motes.splice(i, 1);
+          continue;
+        }
+        p.x += p.nx * dt * (.5 + p.alpha);
+        p.y += p.ny * dt * (.5 + p.alpha);
+      } else {
+        followEdge(p, box, dt);
+      }
+      dot(p.x, p.y, p.r, palette.spark[p.tint], p.alpha);
+    }
+  }
+
+  function refreshMagnets() {
+    if (!running() || !pointer) return;
+    pointerDirty = true;
+    wake();
+  }
+
+  function updatePointer() {
+    pointerDirty = false;
+    const el = document.elementFromPoint(mouseX, mouseY);
+    const button = el?.closest(".btn-primary, [data-magnet]");
+    setMagnet(button && !button.closest(disabled) ? button : null);
+    return el?.closest(cards);
+  }
+
+  function tick(time) {
+    frame = 0;
+    if (!running()) return syncActivity();
+    const dt = last ? Math.min(3, (time - last) * .06) : 1;
+    last = time;
+    const card = pointerDirty && updatePointer();
+    ctx.clearRect(0, 0, width, height);
+    const palette = palettes[theme];
+    drawDust(dt, palette);
+    if (live) drawBursts(dt, palette);
+    if (motes.length) drawMagnets(dt, palette);
+    ctx.globalAlpha = 1;
+    if (card) {
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty("--spot-x", (mouseX - rect.left) + "px");
+      card.style.setProperty("--spot-y", (mouseY - rect.top) + "px");
+    }
+    if (live || motes.length || time < awakeUntil) frame = requestAnimationFrame(tick);
+    else last = 0;
+  }
+
+  function onMove(event) {
+    if (!running() || event.pointerType === "touch") return;
+    pointer = true;
+    mouseX = event.clientX;
+    mouseY = event.clientY;
+    refreshMagnets();
+  }
+
+  function leave() {
+    if (!pointer) return;
+    pointer = pointerDirty = false;
+    setMagnet(null);
+    wake();
+  }
+
+  function onClick(event) {
+    if (!running()) return;
+    const button = event.target.closest?.(controls);
+    if (!button) return wake();
+    if (button.closest(disabled)) return;
+    // A label forwards its click to the checkbox. Emit only on the forwarded event.
+    if (button.matches("label.switch") && button.control?.type === "checkbox") return;
+    if (button.matches(".switch") && button.querySelector('input[type="checkbox"]:disabled')) return;
+    const preset = button.matches(".btn-danger, .btn-amber, .btn-warning, .danger, .amber") ? "warm"
+      : button.matches('.btn-primary, [preset="spark"], [data-preset="spark"]') ? "spark" : "ink";
+    let x = event.clientX, y = event.clientY;
+    if (!event.detail && !x && !y) {
+      const rect = button.getBoundingClientRect();
+      x = rect.left + rect.width / 2;
+      y = rect.top + rect.height / 2;
+    }
+    burst(x, y, { preset });
+  }
+
+  function init() {
+    if (canvas || !document.body) return;
+    canvas = document.querySelector(".particles-canvas") || document.createElement("canvas");
+    canvas.id = "swarmParticlesCanvas";
+    canvas.className = "particles-canvas";
+    canvas.setAttribute("aria-hidden", "true");
+    Object.assign(canvas.style, {
+      position: "fixed", inset: "0", pointerEvents: "none", zIndex: "0",
+      width: "100%", height: "100%"
+    });
+    if (!canvas.isConnected) document.body.appendChild(canvas);
+    ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    for (let i = 0; i < 56; i++) {
+      dust.push({
+        x: Math.random(), y: Math.random(), tx: 0, ty: 0,
+        vx: random(-.09, .09), vy: random(-.08, .08),
+        magnetism: random(4, 12), ease: random(14, 32),
+        r: random(.8, 2.2), phase: random(0, TAU), rate: random(.008, .024), tint: i % 3
+      });
+    }
+    document.addEventListener("pointermove", onMove, { passive: true, capture: true });
+    document.addEventListener("pointerover", onMove, { passive: true, capture: true });
+    document.addEventListener("pointerout", event => { if (!event.relatedTarget) leave(); }, true);
+    document.addEventListener("click", onClick, true);
+    document.addEventListener("scroll", refreshMagnets, { passive: true, capture: true });
+    document.addEventListener("visibilitychange", syncActivity);
+    window.addEventListener("blur", leave);
+    window.addEventListener("resize", () => { if (running()) resize(); });
+    motion.addEventListener("change", syncActivity);
+    const root = document.documentElement;
+    new MutationObserver(() => syncTheme(root.dataset.theme)).observe(root, {
+      attributes: true, attributeFilter: ["data-theme"]
+    });
+    syncActivity();
+  }
+
+  window.SwarmParticlesFX = { init, burst, syncTheme, setEnabled, isEnabled: () => enabled, refreshMagnets };
+  if (document.body) init();
+  else document.addEventListener("DOMContentLoaded", init, { once: true });
+})();
+
   // ---------------- UI Rendering ----------------
+  function markBootReady() {
+    if (document.documentElement.dataset.boot !== "ready") {
+      document.documentElement.dataset.boot = "ready";
+    }
+  }
+  setTimeout(markBootReady, 900);
+
   let lastLedgerSyncKey = "";
   const orbitCtrl = typeof createOrbitController === "function" ? createOrbitController({
     canvas: document.getElementById("orbitCanvas"),
@@ -4267,6 +5326,7 @@ window.SwarmOrbit = { create: createOrbitController };
     onOpenTranscript: tid => taskDrawer.open(tid)
   }) : null;
 
+  const themeToggleBtn = document.getElementById("themeToggleBtn");
   let manualTheme;
   try { manualTheme = localStorage.getItem("swarm_theme"); } catch (_) {}
   if (!["light", "dark"].includes(manualTheme)) manualTheme = null;
@@ -4274,7 +5334,10 @@ window.SwarmOrbit = { create: createOrbitController };
   function applyTheme(theme, persist = false) {
     theme = theme === "light" ? "light" : "dark";
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F6F8FA" : "#09090B";
+    document.querySelector('meta[name="theme-color"]').content = theme === "light" ? "#F7F8FA" : "#111216";
+    themeToggleBtn.title = theme === "light" ? "切换至哑光石墨主题" : "切换至清透白昼主题";
+    themeToggleBtn.setAttribute("aria-label", themeToggleBtn.title);
+    window.SwarmParticlesFX?.syncTheme(theme);
     if (persist) {
       manualTheme = theme;
       try { localStorage.setItem("swarm_theme", theme); } catch (_) {}
@@ -4286,7 +5349,28 @@ window.SwarmOrbit = { create: createOrbitController };
     applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light", true);
   }
   applyTheme(manualTheme || document.documentElement.dataset.theme);
-  document.getElementById("themeToggleBtn").addEventListener("click", toggleTheme);
+  themeToggleBtn.addEventListener("click", toggleTheme);
+
+  const particlesToggleBtn = document.getElementById("particlesToggleBtn");
+  function syncParticlesToggle() {
+    const enabled = window.SwarmParticlesFX?.isEnabled() ?? false;
+    particlesToggleBtn.classList.toggle("btn-particle-active", enabled);
+    particlesToggleBtn.setAttribute("aria-pressed", String(enabled));
+    document.getElementById("particlesToggleText").textContent = enabled ? "粒子" : "粒子关";
+  }
+
+  function toggleParticles() {
+    const next = !window.SwarmParticlesFX?.isEnabled();
+    window.SwarmParticlesFX?.setEnabled(next);
+    syncParticlesToggle();
+    if (next) {
+      const rect = particlesToggleBtn.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+      window.SwarmParticlesFX?.burst(cx, cy, { preset: "spark", count: 22 });
+    }
+  }
+  syncParticlesToggle();
+  particlesToggleBtn.addEventListener("click", toggleParticles);
 
   function renderDashboard(snap, { syncControls = false, syncLedger = false, silent = false } = {}) {
     if (typeof consumeFolderPickFromSnapshot === "function") consumeFolderPickFromSnapshot(snap);
@@ -4357,7 +5441,7 @@ window.SwarmOrbit = { create: createOrbitController };
     if (typeof renderTribodyQuotaStrip === "function") renderTribodyQuotaStrip(snap);
     if (typeof renderAdvisorGatePanel === "function") renderAdvisorGatePanel(snap);
     if (typeof renderDecisions === "function") renderDecisions(snap);
-    if (orbitCtrl && snap.tribody?.orbit) orbitCtrl.update(snap.tribody.orbit, document.documentElement.dataset.theme || "dark");
+    if (orbitCtrl && snap.tribody?.orbit) orbitCtrl.update(snap.tribody.orbit, document.documentElement.dataset.theme || "light");
     scheduleDashboardPoll();
 
     if (!silent && operation?.error) {
@@ -4368,13 +5452,19 @@ window.SwarmOrbit = { create: createOrbitController };
     if (document.body.classList.contains("lan-readonly") && typeof applyReadOnlyLanGuards === "function") {
       applyReadOnlyLanGuards();
     }
+    markBootReady();
   }
 
   // ---------------- Tab & Sub-tab Switching ----------------
   function switchMainTab(tabId) {
+    if (tabId !== "tab-plugins" && document.getElementById("tab-plugins").classList.contains("active")) {
+      window.onPluginTabDeactivated?.();
+    }
     document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tabId));
     document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === tabId));
     if (tabId === "tab-monitor") requestAnimationFrame(() => orbitCtrl?.resize());
+    if (tabId === "tab-plugins") window.onPluginTabActivated?.();
+    window.SwarmParticlesFX?.refreshMagnets?.();
   }
 
   document.querySelectorAll(".tab-btn").forEach(btn => {
@@ -4550,10 +5640,12 @@ window.SwarmOrbit = { create: createOrbitController };
     ["账号与接入", () => switchMainTab("tab-pool"), false, ".view-orbit, .view-widget"],
     ["调度策略", () => switchMainTab("tab-strategy"), false, ".view-orbit, .view-widget"],
     ["账本与监控", () => switchMainTab("tab-monitor")],
+    ["插件与技能", () => switchMainTab("tab-plugins"), false, ".view-orbit, .view-widget"],
     ["刷新全部", () => document.getElementById("refreshAllBtn").click()],
     ["刷新 Agy 额度", () => document.getElementById("refreshAgyBtn").click(), true, ".view-widget"],
     ["开关三体速览浮层", () => setTriPopover(triPopover.hidden), false, ".view-orbit"],
     ["切换深色 / 浅色主题", toggleTheme],
+    ["开关粒子特效", toggleParticles],
     ["定位 3D 星盘", focusOrbit],
     ["新建待拍板", () => document.getElementById("newDecisionBtn").click(), true, ".view-orbit, .view-widget"],
     ["打开副屏 / LAN 信息", openLanDialog]

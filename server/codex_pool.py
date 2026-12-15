@@ -194,6 +194,8 @@ class CodexSwarmPool(
                     continue
                 cleaned = {k: v for k, v in sdata.items() if k in slot_allowed}
                 cleaned["active_tasks"] = 0
+                cleaned["session_in_tokens"] = 0
+                cleaned["session_out_tokens"] = 0
                 self.slots[sid] = AccountSlot(**cleaned)
             self._session_slot_map = dict(raw.get("session_slot_map", {}))
             task_allowed = {f.name for f in dc_fields(SwarmTaskItem)}
@@ -363,6 +365,14 @@ class CodexSwarmPool(
                 self._save_state()
 
     # ---------------- Slot Management ----------------
+
+    def reset_session_tokens(self) -> Dict[str, Any]:
+        with self._mutex:
+            for slot in self.slots.values():
+                slot.session_in_tokens = 0
+                slot.session_out_tokens = 0
+            self._save_state()
+            return {"ok": True, "reset_slots": len(self.slots)}
 
     def add_slot(self, slot_id: str, display_name: str = "") -> Dict[str, Any]:
         sid = slot_id.strip().lower()

@@ -24,11 +24,22 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 from .agy_cli import build_agy_env, build_agy_exec_command, discover_agy_binary, parse_agy_json_output
+from .exec_watchdog import (
+    MAX_AUTO_FAILOVERS,
+    WatchdogConfig,
+    WatchdogVerdict,
+    classify_finished_attempt,
+    extract_meaningful_error,
+    pick_gemini_fallback_model,
+    plan_next_failover,
+    run_monitored_subprocess,
+)
 from .models import (
     AccountSlot,
     ALLOWED_REASONING_EFFORTS,
     EXPLICIT_REASONING_EFFORTS,
     SwarmTaskItem,
+    _is_gpt_model_name,
     _resolve_slot_model_for_target,
     _slot_has_usable_quota,
     _slot_known_models,
@@ -60,6 +71,11 @@ _TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _TOML_MCP_HEADER_RE = re.compile(r"^\s*\[mcp_servers\.([^\.\]]+)\]\s*$")
 _GATEWAY_ERROR_LINE_RE = re.compile(
     r"(?im)^ERROR:\s*(?:Reconnecting\.\.\.|.*(?:\b(?:502|503|504|429)\b|stream disconnected|connection reset|econnrefused|etimedout|gateway timeout|upstream connect error))"
+)
+_UPSTREAM_FAILURE_RE = re.compile(
+    r"^(?:\[?\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\]?\s+)?(?:ERROR\b:?\s*)?"
+    r"(?:codex_core::[\w:]+:\s*Output(?:TextDelta|ItemDone) without active item\b"
+    r"|(?:HTTP(?:/[\d.]+)?\s+)?(?:401|403|429)\b|insufficient_quota|usage_limit)", re.I,
 )
 _GATEWAY_ERROR_PREFIX_RE = re.compile(
     r"(?i)^(?:Reconnecting\.\.\.|(?:HTTP(?:/\d(?:\.\d)?)?\s+)?(?:502|503|504|429)\b|"
@@ -112,9 +128,9 @@ def _is_explicit_gateway_failure(
     if len(error_lines) == 1 and _GATEWAY_ERROR_PREFIX_RE.match(error_lines[0]):
         error_lines[0] = "ERROR: " + error_lines[0]
     return any(
-        _GATEWAY_ERROR_LINE_RE.match(line)
+        _GATEWAY_ERROR_LINE_RE.match(line) or _UPSTREAM_FAILURE_RE.match(line)
         for line in log_text.splitlines()[-40:] + error_lines
-        if not line.startswith(("+", "-", " "))
+        if not line.startswith(("+", "-", " ", "\t"))
     )
 
 
@@ -944,6 +960,8 @@ class TaskRunnerMixin:
                 session_id=resume_session_id,
                 log_path=str(self.logs_root / f"{task_id}.log"),
             )
+            # An explicit override can equal slot.api_model. Keep its origin local to this run.
+            task_item._use_slot_default_model = use_default_m and not clean_model_override
 
             with self._mutex:
                 self.tasks[task_id] = task_item
@@ -1336,6 +1354,7 @@ class TaskRunnerMixin:
         resume_session_id: str, changed_files: Optional[List[str]],
         raw_prompt_passthrough: bool = False,
         complexity: str = "medium", timeout_override: Optional[float] = None,
+        append_stderr: bool = False,
     ) -> None:
         task_id = task_item.task_id
         mode = task_item.mode
@@ -1386,7 +1405,8 @@ class TaskRunnerMixin:
                 if os.name == "nt":
                     flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
                 env = {**build_agy_env(), **_task_tmp_env(task_tmp_dir)}
-                with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+                stderr_offset = stderr_path.stat().st_size if append_stderr and stderr_path.exists() else 0
+                with stdout_path.open("wb") as stdout, stderr_path.open("ab" if append_stderr else "wb") as stderr:
                     with self._mutex:
                         if task_item.status == "cancelled":
                             return
@@ -1404,7 +1424,9 @@ class TaskRunnerMixin:
                         raise TimeoutError(f"官方 agy CLI 执行超时（{int(timeout_val)} 秒）")
 
                 stdout_text = stdout_path.read_text(encoding="utf-8", errors="replace")
-                stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
+                with stderr_path.open("rb") as stderr:
+                    stderr.seek(stderr_offset)
+                    stderr_text = stderr.read().decode("utf-8", errors="replace")
                 parsed = parse_agy_json_output(stdout_text)
                 if parsed is None:
                     parsed = parse_agy_json_output(stdout_text + "\n" + stderr_text)
@@ -1534,6 +1556,8 @@ class TaskRunnerMixin:
         task_tmp_dir = self.logs_root / "_tmp" / task_item.task_id
         proc = None
         lock_handled = False
+        current_slot = slot
+        current_slot_released = False
 
         try:
             out_file = self.logs_root / f"{task_item.task_id}.out.md"
@@ -1581,116 +1605,229 @@ class TaskRunnerMixin:
                 raise ValueError(f"Unsupported task mode: {task_item.mode}")
 
             is_resume = task_item.mode in ("resume", "research") and bool(resume_session_id)
-            cmd: List[str] = [codex_bin, "exec"]
-            if is_resume:
-                cmd.extend(["resume", resume_session_id])
-
-            if task_item.model and task_item.model != "cli-default":
-                cmd.extend(["-m", task_item.model])
-
-            cmd.extend(["-c", f'model_reasoning_effort="{task_item.reasoning_effort}"'])
-            cmd.extend(_collect_disabled_mcp_overrides(slot.codex_home, mode=task_item.mode, prompt=raw_prompt))
-            if slot.auth_mode != "custom_api":
-                if task_item.service_tier in ("fast", "priority"):
-                    cmd.extend(["-c", 'service_tier="fast"'])
-                elif task_item.service_tier == "ultrafast":
-                    cmd.extend(["-c", 'service_tier="ultrafast"'])
-
-            if sandbox_mode == "workspace-write" and task_item.sandbox_bypassed:
-                cmd.append("--dangerously-bypass-approvals-and-sandbox")
-            else:
-                cmd.extend(["-c", 'approval_policy="never"'])
-                if platform.system() == "Windows":
-                    cmd.extend(["-c", 'windows.sandbox="unelevated"'])
-                if is_resume or (sandbox_mode == "workspace-write" and platform.system() == "Windows"):
-                    cmd.extend(["-c", f'sandbox_mode="{sandbox_mode}"'])
-                else:
-                    cmd.extend(["-s", sandbox_mode])
-            cmd.append("--skip-git-repo-check")
-            if not is_resume:
-                cmd.extend(["-C", work_cwd])
-            cmd.extend(["-o", str(out_file), "-"])
-
-            popen_kwargs: Dict[str, Any] = {
-                "cwd": work_cwd if is_resume else None,
-                "env": {**self._slot_env(slot), "PYTHONUTF8": "1", **_task_tmp_env(task_tmp_dir)},
-                "stdin": subprocess.PIPE,
-                "stderr": subprocess.STDOUT,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-            }
-            if platform.system() == "Windows":
-                popen_kwargs["creationflags"] = (
-                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                )
-
             override_timeout = getattr(self, "_codex_timeout_sec", None)
             timeout_val = (
                 float(override_timeout) if override_timeout is not None
                 else _resolve_task_timeout(task_item.mode, complexity, is_consult=raw_prompt_passthrough)
             )
-            hang_idle_seconds = float(getattr(self, "_codex_hang_idle_sec", 18.0))
-            timed_out = False
-            stream_aborted = False
-            stream_error = ""
-            with err_file.open("w", encoding="utf-8") as ef:
-                with self._mutex:
-                    if task_item.status == "cancelled":
-                        return
-                    proc = subprocess.Popen(cmd, stdout=ef, **popen_kwargs)
-                    self._running_procs[task_item.task_id] = proc
-                if proc.stdin is not None:
-                    try:
-                        proc.stdin.write(final_prompt)
-                        proc.stdin.flush()
-                    finally:
-                        try:
-                            proc.stdin.close()
-                        except Exception:
-                            pass
-                try:
-                    rc = _wait_subprocess_with_hang_guard(
-                        proc=proc,
-                        out_file=out_file,
-                        err_file=err_file,
-                        task_item=task_item,
-                        total_timeout=timeout_val,
-                        hang_idle_seconds=hang_idle_seconds,
+            use_slot_default = getattr(
+                task_item, "_use_slot_default_model",
+                self.settings.get("use_cli_default_model", True) and task_item.model in ("cli-default", slot.api_model),
+            )
+            target_model = "" if use_slot_default else task_item.model.removeprefix("auto::")
+            if not _is_gpt_model_name(target_model):
+                target_model = ""
+            tried_codex_slots = set()
+            codex_failover_used = agy_failover_used = False
+            peek_audit = {}
+            while True:
+                cmd: List[str] = [codex_bin, "exec"]
+                if is_resume:
+                    cmd.extend(["resume", resume_session_id])
+
+                if task_item.model and task_item.model != "cli-default":
+                    cmd.extend(["-m", task_item.model])
+
+                cmd.extend(["-c", f'model_reasoning_effort="{task_item.reasoning_effort}"'])
+                cmd.extend(_collect_disabled_mcp_overrides(current_slot.codex_home, mode=task_item.mode, prompt=raw_prompt))
+                if current_slot.auth_mode != "custom_api":
+                    if task_item.service_tier in ("fast", "priority"):
+                        cmd.extend(["-c", 'service_tier="fast"'])
+                    elif task_item.service_tier == "ultrafast":
+                        cmd.extend(["-c", 'service_tier="ultrafast"'])
+
+                if sandbox_mode == "workspace-write" and task_item.sandbox_bypassed:
+                    cmd.append("--dangerously-bypass-approvals-and-sandbox")
+                else:
+                    cmd.extend(["-c", 'approval_policy="never"'])
+                    if platform.system() == "Windows":
+                        cmd.extend(["-c", 'windows.sandbox="unelevated"'])
+                    if is_resume or (sandbox_mode == "workspace-write" and platform.system() == "Windows"):
+                        cmd.extend(["-c", f'sandbox_mode="{sandbox_mode}"'])
+                    else:
+                        cmd.extend(["-s", sandbox_mode])
+                cmd.append("--skip-git-repo-check")
+                if not is_resume:
+                    cmd.extend(["-C", work_cwd])
+                cmd.extend(["-o", str(out_file), "-"])
+
+                popen_kwargs: Dict[str, Any] = {
+                    "cwd": work_cwd if is_resume else None,
+                    "env": {**self._slot_env(current_slot), "PYTHONUTF8": "1", **_task_tmp_env(task_tmp_dir)},
+                    "stdin": subprocess.PIPE,
+                    "stderr": subprocess.STDOUT,
+                    "text": True,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                }
+                if platform.system() == "Windows":
+                    popen_kwargs["creationflags"] = (
+                        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
                     )
-                except _IrreversibleStreamError as exc:
-                    stream_aborted = True
-                    stream_error = str(exc)
-                    rc = -9
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    rc = -9
-                    _kill_and_wait(proc)
 
-            log_text = err_file.read_text(encoding="utf-8", errors="replace") if err_file.exists() else ""
-            out_text = out_file.read_text(encoding="utf-8", errors="replace").strip() if out_file.exists() else ""
+                with err_file.open("a" if tried_codex_slots else "w", encoding="utf-8") as ef:
+                    attempt_err_offset = err_file.stat().st_size if err_file.exists() else 0
+                    config = WatchdogConfig(
+                        total_timeout=timeout_val, initial_err_offset=attempt_err_offset,
+                        hang_idle_seconds=float(getattr(self, "_codex_hang_idle_sec", 18.0)),
+                        first_byte_idle_sec=float(getattr(self, "_codex_first_byte_idle_sec", WatchdogConfig.first_byte_idle_sec)),
+                        stream_idle_sec=float(getattr(self, "_codex_stream_idle_sec", WatchdogConfig.stream_idle_sec)),
+                        protocol_error_threshold=int(getattr(
+                            self, "_codex_protocol_error_threshold", WatchdogConfig.protocol_error_threshold,
+                        )),
+                        poll_interval=float(getattr(self, "_codex_poll_interval_sec", WatchdogConfig.poll_interval)),
+                    )
+                    tried_codex_slots.add(current_slot.slot_id)
+                    with self._mutex:
+                        if task_item.status == "cancelled":
+                            return
+                        proc = subprocess.Popen(cmd, stdout=ef, **popen_kwargs)
+                        self._running_procs[task_item.task_id] = proc
+                    if proc.stdin is not None:
+                        try:
+                            with proc.stdin:
+                                proc.stdin.write(final_prompt)
+                        except BrokenPipeError:
+                            pass  # A fast exit can close stdin before the prompt is flushed.
+                    verdict: WatchdogVerdict = run_monitored_subprocess(
+                        proc, err_file, out_file, lambda: task_item.status == "cancelled",
+                        _kill_and_wait, config,
+                    )
 
-            # Parse session_id & token metrics from stderr/stdout log if emitted
-            m_sid = re.search(r"session id:\s*([A-Za-z0-9_-]+)", log_text, re.IGNORECASE)
-            if m_sid:
-                task_item.session_id = m_sid.group(1)
+                if verdict.hang_guard_triggered:
+                    task_item.hang_guard_triggered = True
+                if verdict.aborted and verdict.category != "cancelled":
+                    task_item.watchdog_triggered = True
+                with err_file.open("rb") as log:
+                    log.seek(attempt_err_offset)
+                    attempt_log_text = log.read().decode("utf-8", errors="replace")
+                out_text = out_file.read_text(encoding="utf-8", errors="replace").strip() if out_file.exists() else ""
+                failed = verdict.aborted or verdict.timed_out or verdict.return_code != 0
+                m_sid = re.search(r"session id:\s*([A-Za-z0-9_-]+)", attempt_log_text, re.IGNORECASE)
+                m_tok = re.search(r"tokens used[:\s]+(\d[\d,]*)", attempt_log_text, re.IGNORECASE)
+                est_in = est_out = 0
+                if m_tok:
+                    total_parsed = int(m_tok.group(1).replace(",", ""))
+                    est_in = int(total_parsed * 0.85)
+                    est_out = total_parsed - est_in
+                elif not failed or out_text:
+                    est_in = max(120, len(final_prompt) // 3)
+                    est_out = max(60, len(out_text) // 3)
                 with self._mutex:
-                    self._session_slot_map[task_item.session_id] = slot.slot_id
+                    if m_sid:
+                        task_item.session_id = m_sid.group(1)
+                        self._session_slot_map[task_item.session_id] = current_slot.slot_id
+                    task_item.in_tokens, task_item.out_tokens = est_in, est_out
+                    current_slot.session_in_tokens += est_in
+                    current_slot.session_out_tokens += est_out
+                    current_slot.today_tokens += est_in + est_out
+                    current_slot.week_tokens += est_in + est_out
+                    current_slot.lifetime_tokens += est_in + est_out
 
-            m_tok = re.search(r"tokens used[:\s]+(\d[\d,]*)", log_text, re.IGNORECASE)
-            est_in = max(120, len(final_prompt) // 3)
-            est_out = max(60, len(out_text) // 3)
-            if m_tok:
-                total_parsed = int(m_tok.group(1).replace(",", ""))
-                est_in = int(total_parsed * 0.85)
-                est_out = max(1, total_parsed - est_in)
+                if task_item.status == "cancelled" or verdict.category == "cancelled":
+                    return
+                if not failed:
+                    break
 
-            task_item.in_tokens = est_in
-            task_item.out_tokens = est_out
+                cur_changed = []
+                if task_item.mode in ("work", "resume"):
+                    peek_audit = self.locks.audit_and_release(task_item.task_id, keep_lock=True)
+                    if peek_audit.get("boundary_violations") or peek_audit.get("audit_degraded"):
+                        break  # Go straight to the final audit, retaining any violation seen here.
+                    cur_changed = list(peek_audit.get("changed_files") or [])
 
-            if task_item.status == "cancelled":
-                return  # The finally block owns the exit check and audit on cancellation.
+                # The CLI can echo the entire prompt, including the guardrails' BLOCKED markers.
+                if "[BLOCKED_BY_" in final_prompt:
+                    attempt_log_text = attempt_log_text.replace("\r\n", "\n").replace(
+                        final_prompt.replace("\r\n", "\n"), "", 1,
+                    )
+                verdict = classify_finished_attempt(verdict, attempt_log_text, out_text, has_changes=bool(cur_changed))
+                if verdict.cooldown_sec > 0 or _is_explicit_gateway_failure(
+                    attempt_log_text, verdict.reason, verdict.timed_out, bool(out_text or cur_changed),
+                ):
+                    self._mark_slot_gateway_degraded(current_slot.slot_id, max(60.0, verdict.cooldown_sec))
+
+                if (cur_changed or out_text or not getattr(self, "_enable_auto_failover", True)
+                        or not verdict.recoverable or raw_prompt_passthrough or task_item.status == "cancelled"
+                        or task_item.failover_count >= MAX_AUTO_FAILOVERS or peek_audit.get("found") is False):
+                    break
+
+                reserve = float(self.settings.get("min_reserve_quota_pct", 3.0))
+                alt_slot = None
+                if not codex_failover_used and not is_resume:
+                    with self._mutex:
+                        candidates = (
+                            s for s in self.slots.values()
+                            if s.slot_id not in tried_codex_slots and s.logged_in
+                            and not self._is_slot_temporarily_degraded(s.slot_id)
+                            and _slot_has_usable_quota(s, reserve)
+                            and (not target_model or _resolve_slot_model_for_target(s, target_model))
+                        )
+                        alt_slot = min(candidates, default=None, key=lambda s: (
+                            bool(s.balance_low), s.active_tasks, -_slot_quota_score(s), -int(s.is_default),
+                        ))
+
+                agy_bin = gemini_model = None
+                if alt_slot is None and not agy_failover_used:
+                    agy_bin = discover_agy_binary()
+                    if agy_bin:
+                        agy_st = self.get_agy_status(force=False)
+                        if agy_st.get("installed") and float(agy_st.get("updated_at") or 0) <= 0:
+                            agy_st = self.get_agy_status(force=True)
+                        gemini_model = pick_gemini_fallback_model(agy_st, min_reserve_pct=reserve)
+
+                with self._mutex:
+                    next_plan = plan_next_failover(
+                        verdict=verdict, failover_count=task_item.failover_count,
+                        codex_failover_used=codex_failover_used, agy_failover_used=agy_failover_used,
+                        has_healthy_codex_slot=alt_slot is not None, gemini_fallback_model=gemini_model,
+                        is_consult=raw_prompt_passthrough, is_cancelled=task_item.status == "cancelled",
+                        has_boundary_violation=False, pinned_resume_session=bool(is_resume),
+                    )
+                    if not next_plan:
+                        break
+                    if next_plan["engine"] == "codex" and alt_slot is not None:
+                        history = f"{current_slot.slot_id}:{verdict.category}->codex:{alt_slot.slot_id}"
+                        current_slot.active_tasks = max(0, current_slot.active_tasks - 1)
+                        alt_slot.active_tasks += 1
+                        current_slot = alt_slot
+                        codex_failover_used = True
+                        task_item.slot_id = alt_slot.slot_id
+                        task_item.slot_label = f"{alt_slot.display_name} ({alt_slot.email or alt_slot.slot_id})"
+                        task_item.model = (
+                            alt_slot.api_model or "cli-default" if use_slot_default
+                            else _resolve_slot_model_for_target(alt_slot, target_model) or "cli-default"
+                        )
+                    elif next_plan["engine"] == "agy" and agy_bin:
+                        history = f"{current_slot.slot_id}:{verdict.category}->agy:{next_plan['model']}"
+                        current_slot.active_tasks = max(0, current_slot.active_tasks - 1)
+                        current_slot_released = True
+                        agy_failover_used = True
+                        task_item.engine = task_item.slot_id = "agy"
+                        task_item.model = next_plan["model"]
+                        task_item.slot_label = f"Antigravity CLI ({task_item.model})"
+                    else:
+                        break
+                    task_item.failover_count += 1
+                    task_item.watchdog_triggered = True
+                    task_item.failover_history.append(history)
+                    task_item.session_id = ""
+                    task_item.in_tokens = task_item.out_tokens = 0
+
+                out_file.unlink(missing_ok=True)
+                with err_file.open("a", encoding="utf-8") as log:
+                    log.write(f"\ncodex\n[SWARM-WATCHDOG] {history} {next_plan['reason']}\n")
+                if agy_failover_used:
+                    if temp_work_cwd:
+                        shutil.rmtree(temp_work_cwd, ignore_errors=True)
+                        temp_work_cwd = None
+                    lock_handled = True
+                    self._run_agy_subprocess(
+                        agy_bin, task_item, raw_prompt, acceptance_criteria, "", review_changed_files,
+                        raw_prompt_passthrough=raw_prompt_passthrough, complexity=complexity, append_stderr=True,
+                    )
+                    return
 
             # Audit territory lock on write tasks
             audit_degraded = False
@@ -1699,8 +1836,10 @@ class TaskRunnerMixin:
             if task_item.mode in ("work", "resume"):
                 try:
                     audit = self._audit_write_task(task_item, proc)
-                    audit_degraded = bool(audit.get("audit_degraded", False))
-                    audit_warning = str(audit.get("audit_warning") or "")
+                    if peek_audit.get("boundary_violations") and not task_item.boundary_violations:
+                        task_item.boundary_violations = list(peek_audit["boundary_violations"])
+                    audit_degraded = bool(audit.get("audit_degraded") or peek_audit.get("audit_degraded"))
+                    audit_warning = str(audit.get("audit_warning") or peek_audit.get("audit_warning") or "")
                 except Exception as audit_exc:
                     audit_degraded = True
                     audit_warning = f"领地审计异常：{audit_exc}"
@@ -1721,27 +1860,24 @@ class TaskRunnerMixin:
                 task_item.status = "boundary_violation"
                 task_item.error = audit_warning or "领地审计降级，无法确认全仓领地安全，请人工执行 git status 核查"
                 task_item.summary = out_text
-            elif timed_out or rc != 0:
+            elif failed:
                 task_item.status = "failed"
                 task_item.summary = out_text
-                tail_lines = "\n".join(log_text.splitlines()[-20:])
-                if stream_aborted:
-                    task_item.error = stream_error
-                elif timed_out:
+                diagnostic = extract_meaningful_error(attempt_log_text)
+                if verdict.timed_out:
                     task_item.error = (
                         f"Codex 执行超时（{timeout_val:.0f}s），已终止进程树并完成审计"
-                        f"（session_id={task_item.session_id or '无'}, changed_files={len(task_item.changed_files)}）：\n{tail_lines}"
+                        f"（session_id={task_item.session_id or '无'}, changed_files={len(task_item.changed_files)}）：\n{diagnostic}"
+                    )
+                elif verdict.aborted:
+                    task_item.error = verdict.reason if verdict.category == "stream_disconnect" else (
+                        f"[SWARM-WATCHDOG:{verdict.category}] {verdict.reason}\n{diagnostic}"
                     )
                 else:
-                    task_item.error = f"Codex 退出码 {rc}：\n{tail_lines}"
+                    task_item.error = f"Codex 退出码 {verdict.return_code}：\n{diagnostic}"
             else:
                 task_item.status = "completed"
                 task_item.summary = out_text or "（任务已完成，无额外文本输出）"
-
-            if task_item.status == "failed" and _is_explicit_gateway_failure(
-                log_text, task_item.error, timed_out, bool(out_text or task_item.changed_files),
-            ):
-                self._mark_slot_gateway_degraded(slot.slot_id, 60.0)
 
         except Exception as exc:
             if task_item.status != "cancelled":
@@ -1756,19 +1892,16 @@ class TaskRunnerMixin:
                         self.locks.force_release(task_item.task_id)
                     except Exception as release_exc:
                         task_item.error += f"，强制解锁失败：{release_exc}"
-            shutil.rmtree(task_tmp_dir, ignore_errors=True)
-            if temp_work_cwd:
-                shutil.rmtree(temp_work_cwd, ignore_errors=True)
-            task_item.finished_at = time.time()
-            with self._mutex:
-                self._running_procs.pop(task_item.task_id, None)
-                slot.active_tasks = max(0, slot.active_tasks - 1)
-                slot.session_in_tokens += task_item.in_tokens
-                slot.session_out_tokens += task_item.out_tokens
-                slot.today_tokens += task_item.in_tokens + task_item.out_tokens
-                slot.week_tokens += task_item.in_tokens + task_item.out_tokens
-                slot.lifetime_tokens += task_item.in_tokens + task_item.out_tokens
-                self._save_state()
+            if not (current_slot_released and lock_handled):
+                shutil.rmtree(task_tmp_dir, ignore_errors=True)
+                if temp_work_cwd:
+                    shutil.rmtree(temp_work_cwd, ignore_errors=True)
+                task_item.finished_at = time.time()
+                with self._mutex:
+                    self._running_procs.pop(task_item.task_id, None)
+                    if not current_slot_released:
+                        current_slot.active_tasks = max(0, current_slot.active_tasks - 1)
+                    self._save_state()
 
     def dispatch_parallel_swarm(
         self,

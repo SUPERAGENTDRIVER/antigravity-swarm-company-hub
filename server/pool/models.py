@@ -124,6 +124,9 @@ class SwarmTaskItem:
     hang_guard_triggered: bool = False
     sandbox_bypassed: bool = False
     sibling_touched: List[str] = field(default_factory=list)
+    watchdog_triggered: bool = False
+    failover_count: int = 0
+    failover_history: List[str] = field(default_factory=list)
 
 
 _NON_CODE_MODEL_TOKENS = (

@@ -1,10 +1,69 @@
+  const lastRawSession = { inTok: 0, outTok: 0 };
+  let baseIn = 0, baseOut = 0;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("swarm_session_tok_base"));
+    if (Number.isSafeInteger(saved?.baseIn) && saved.baseIn >= 0 &&
+        Number.isSafeInteger(saved.baseOut) && saved.baseOut >= 0) {
+      baseIn = saved.baseIn;
+      baseOut = saved.baseOut;
+    }
+  } catch (_) {} // 存储不可用或数据损坏时使用内存基线。
+
+  function setSessionBase(inTok, outTok) {
+    baseIn = inTok;
+    baseOut = outTok;
+    try {
+      sessionStorage.setItem("swarm_session_tok_base", JSON.stringify({ baseIn, baseOut }));
+    } catch (_) {}
+  }
+
+  const reduceKpiMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  function updateKpi(element, value) {
+    const text = fmtTokens(value);
+    if (element.textContent === text) return;
+    element.textContent = text;
+    if (!reduceKpiMotion?.matches) {
+      element.animate?.({
+        opacity: [0.55, 1],
+        transform: ["translateY(3px)", "translateY(0)"]
+      }, { duration: 200, easing: "ease-out" });
+    }
+  }
+
+  const resetBtn = document.getElementById("resetSessionTokensBtn");
+  function sessionResetReadOnly() {
+    return document.body.classList.contains("lan-readonly") ||
+      (typeof isReadOnlyLan !== "undefined" && isReadOnlyLan);
+  }
+
+  resetBtn.disabled = sessionResetReadOnly();
+  resetBtn.addEventListener("click", () => {
+    if (sessionResetReadOnly()) return;
+    setSessionBase(lastRawSession.inTok, lastRawSession.outTok);
+    updateKpi(document.getElementById("kpiSessionTotal"), 0);
+    document.getElementById("kpiSessionInOut").textContent = "入 0 · 出 0";
+    const rect = resetBtn.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    window.SwarmParticlesFX?.burst(cx, cy, { preset: "spark", count: 18 });
+    if (typeof showToast === "function") showToast("已清零本轮实时 Token 计数");
+  });
+
   function renderKpis(sum) {
+    const rawIn = Number(sum.session_in_tokens) || 0;
+    const rawOut = Number(sum.session_out_tokens) || 0;
+    lastRawSession.inTok = rawIn;
+    lastRawSession.outTok = rawOut;
+    if (rawIn < baseIn || rawOut < baseOut) setSessionBase(0, 0);
+    const dispIn = Math.max(0, rawIn - baseIn);
+    const dispOut = Math.max(0, rawOut - baseOut);
+    const dispTotal = dispIn + dispOut;
+    resetBtn.disabled = sessionResetReadOnly();
     document.getElementById("aggCountLabel").textContent = `已汇总 ${sum.connected_slots}/${sum.total_slots} 个可用账号`;
-    document.getElementById("kpiSessionTotal").textContent = fmtTokens(sum.session_total_tokens);
-    document.getElementById("kpiSessionInOut").textContent = `入 ${fmtTokens(sum.session_in_tokens)} · 出 ${fmtTokens(sum.session_out_tokens)}`;
-    document.getElementById("kpiToday").textContent = fmtTokens(sum.today_tokens);
-    document.getElementById("kpiWeek").textContent = fmtTokens(sum.week_tokens);
-    document.getElementById("kpiLife").textContent = fmtTokens(sum.lifetime_tokens);
+    updateKpi(document.getElementById("kpiSessionTotal"), dispTotal);
+    document.getElementById("kpiSessionInOut").textContent = `入 ${fmtTokens(dispIn)} · 出 ${fmtTokens(dispOut)}`;
+    updateKpi(document.getElementById("kpiToday"), sum.today_tokens);
+    updateKpi(document.getElementById("kpiWeek"), sum.week_tokens);
+    updateKpi(document.getElementById("kpiLife"), sum.lifetime_tokens);
   }
 
   function fmtBalanceNum(val) {

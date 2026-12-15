@@ -1,57 +1,57 @@
-# 状态主账本 (swarm-company-hub v1.5.2)
-> 总指挥唯一写；工蜂与IQC只读。当前状态：**v1.5.2 发布（单任务模型/深度覆盖 + `generate-video` 导演圆桌技能 + 全仓隐私脱敏 + V4 完整介绍视频与新版说明文档）**（独立 IQC 真机终审【通过】、0 挡上线，E2E `305/305` 全绿，模型工具死守 5 个 / 1,951 字 Schema）。
+# 状态主账本 (swarm-company-hub v1.6.0)
+> 总指挥唯一写；工蜂与IQC只读。当前状态：**v1.6.0 已整理准备发布**（含零 Token 本地实时进程监工与 `gemini-4-neon-high` 跨引擎有界兜底、清透星象仪双态 UI 与物理粒子引擎、会话 Token 统计修复、控制台「插件与技能」分类总控及按需验收规则更新；模型工具死守 5 个 / 1,951 字 Schema）。
 > 验证命令（强制独立临时 `SWARM_DATA_DIR`）：`python -B ui/build.py`、`python -B scripts/e2e_verify.py`。
 > 合规红线：严禁伪造额度、严禁读未公开端口/Keyring、严禁更改用户既有默认策略、模型工具上限死守 5 个、保留 `AFangTeam/TriBody-Agents` MIT 署名。
 
 ## 1. L0 单一事实源与错误约定 (`server/config.py`)
-- `PLUGIN_ROOT`, `PLUGIN_VERSION`(唯一读`plugin.json`=`1.5.2`,前端由`ui/build.py`替换`{{PLUGIN_VERSION}}`), `SERVER_BOOT_TS`, `BOOT_CODE_MTIME`（`_latest_code_mtime()` 仅扫描 `server/**/*.py`，与前端产物解耦）。
+- `PLUGIN_ROOT`, `PLUGIN_VERSION`(唯一读`plugin.json`=`1.6.0`,前端由`ui/build.py`替换`{{PLUGIN_VERSION}}`), `SERVER_BOOT_TS`, `BOOT_CODE_MTIME`（`_latest_code_mtime()` 仅扫描 `server/**/*.py`，与前端产物解耦）。
 - `get_server_runtime_meta(force_refresh=False)`：返回 `stale_process` / `stale_backend`（仅后端 `.py` 更新时为 `True`）及独立 `ui_mtime`（读取 `ui/console.html` 修改时间，不存在返 `0.0`）。
 - `resolve_data_dir()->Path`: `SWARM_DATA_DIR` -> `~/.gemini/antigravity/plugin_data/swarm-company-hub` -> `~/.gemini/swarm-company-data`。
 - `make_error(code,msg,**extra)->{"ok":False,"error_code":code,"error":msg,...}`；全入口严格未知键名/类型/枚举校验返 `INVALID_ARGUMENT`（MCP层 `isError:True`）。
 
 ## 2. L1 官方 `agy` CLI 通道 (`server/pool/agy_cli.py`)
-- `discover_agy_binary()->Optional[str]`：支持 `SWARM_AGY_BIN`，Windows 仅探测 `agy.exe`（跳过 `.cmd`/`.bat`/`.ps1`）并加载相邻 `agy-proxy` 有效代理；`_build_agy_env()` 剔除 `SSH_*` 防误判并设 `PYTHONUTF8=1`。
-- `AgyCliMixin`（内存 TTL 缓存，零后台线程）：`fetch_agy_models(force=False)`（TTL 300s）、`fetch_agy_usage(force=False)`（TTL 60s，归一化 `1970-01-01T00:00:00Z`）、`get_agy_status(force=False)`、`build_agy_exec_command(...)`（超 12000 字写 `.prompt.md`，`check`/`review`/`research` 用 `--mode plan`，`work`/`resume` 用 `--mode accept-edits`，支持 `--resume <id>`）。
+- `discover_agy_binary()->Optional[str]`：支持 `SWARM_AGY_BIN`，Windows 仅匹配 `agy.exe` 并加载探活通过的 `agy-proxy`；`_build_agy_env()` 剔除 `SSH_*` 并设 `PYTHONUTF8=1`。
+- `AgyCliMixin`（TTL 缓存、零后台线程）：`fetch_agy_models(force=False)`(300s)、`fetch_agy_usage(force=False)`(60s)、`get_agy_status(force=False)`、`build_agy_exec_command(...)`（超 12000 字写 `.prompt.md`，只读用 `--mode plan`，写/续接用 `--mode accept-edits` 与 `--resume <id>`）。
 
 ## 3. L2 顾问三关口、待拍板与星盘投影 (`server/advisor_gate.py`)
-- `ALLOWED_GATES = ("auto_judge", "visual_or_tone", "major_plan_fork", "rework_arbitration")`；`assess_advisor_gate(user_goal, verified_facts, option_a, option_b)->Dict` 采用中英文分层匹配（ASCII 英文词预编译 `(?<![A-Za-z0-9_])kw(?![A-Za-z0-9_])` 防 `build`/`require`/`linux` 误杀并保留 `"调整UI配色"`，中文保持子串），常规任务返回 `needed=False`（0 扣配额跳过）。
-- `AdvisorGateStore(state_file: Path)`（持久化至 `data_dir / "tribody_state.json"`，线程安全原子写）：
-  - `get_gate_budget(advisor_pct=None, now_ts=None, project="", max_calls=3)->Dict`：5h(18000s)滚动窗口按 `_path(project)` 统计单项目关口余量（兼容旧 `overflow_ts`）；`base_limit` 归一化自 `max_calls`（1..50 整数，默认 3），`advisor_pct is None`→`limit=min(2,base_limit)`，`<30%`→`limit=0`(`circuit_breaker`)，其余 `limit=base_limit`(`normal`)；返回含 `limit,used,remaining,configured_limit,window_hours,mode,recent`。
-  - `reserve_gate(..., max_calls=3)` & `release_gate_reservation(event_id)`：幂等去重；未知 gate 返 `INVALID_ARGUMENT`；仅未启动即提交失败时按 `event_id` 撤销。
-  - `evaluate_routing(gemini_pct, executor_pct, claude_pct, must_consult_projects=None, project="", max_calls=3)->Dict`：透传 `project` 与 `max_calls`，返 `{"tier","summary","must_consult","gate_budget"}`。
-  - `create_decision(question, options, recommended="", task_id="")` / `resolve_decision(decision_id, chosen)` / `dismiss_decision(decision_id)` / `list_decisions(include_resolved=False)`。
-  - `compile_advisor_brief(gate, user_goal, verified_facts, option_a, option_b)->str`：套用 `templates/ADVISOR_GATE_BRIEF.md` 生成 ≤500 字回复约束的极简无工具简报。
-  - `build_tribody_snapshot(agy_status, slots, tasks, locks, settings)->Dict`：输出 `{"quotas":{"hub","executor","advisor"},"routing","gates","decisions","orbit":{"nodes","links","events"}}`（三环与 3D 星盘 100% 源自真实状态）。
+- `ALLOWED_GATES = ("auto_judge", "visual_or_tone", "major_plan_fork", "rework_arbitration")`；`assess_advisor_gate(user_goal, verified_facts, option_a, option_b)->Dict` 中英分层匹配（英文词边界防误杀），常规任务返 `needed=False`（0 扣额跳过）。
+- `AdvisorGateStore(state_file: Path)`（`tribody_state.json`，线程安全原子写）：
+  - `get_gate_budget(advisor_pct=None, now_ts=None, project="", max_calls=3)->Dict`：5h 滚动窗口按 `_path(project)` 隔离统计；`max_calls`(1..50，默认 3)，`advisor_pct is None`→`min(2,base)`，`<30%`→`0`(`circuit_breaker`)，其余 `base`(`normal`)；返 `limit,used,remaining,configured_limit,window_hours,mode,recent`。
+  - `reserve_gate(..., max_calls=3)` & `release_gate_reservation(event_id)`：幂等去重，仅未启动即提交失败时按 `event_id` 撤销。
+  - `evaluate_routing(...)`、`create_decision(...)` / `resolve_decision(...)` / `dismiss_decision(...)` / `list_decisions(...)`、`compile_advisor_brief(...)`（`≤500` 字无工具简报）。
+  - `build_tribody_snapshot(agy_status, slots, tasks, locks, settings)->Dict`：输出 `{"quotas":{"hub","executor","advisor"},"routing","gates","decisions","orbit":{"nodes","links","events"}}`。
 
 ## 4. L3 蜂群池融合、领地审计与执行 (`codex_pool.py` / `territory_lock.py` / `task_runner.py` / `telemetry.py`)
-- `CodexSwarmPool` 混入 `AgyCliMixin`，挂载 `self.tribody = AdvisorGateStore(self.data_dir / "tribody_state.json")`；`_save_state` 持久化保留“最近 60 条 ∪ 全部活跃在途任务（`running`/`queued`/24h 内 `native_delegated`）”；`_prune_task_logs` 在锁外低频回收超 14 天或最近 120 组外的受管日志与 `logs_root/_tmp/<task_id>` 孤儿目录（重入 RLock 移交守护线程、不跟随重解析点、不删未知文件）。
-- `territory_lock.py`：`audit_and_release` 保留兄弟并发零误报并增量透出 `sibling_touched`；`acquire_lock` 拦截绝对路径/盘符/UNC/`..`/目录联接逃逸/大小写别名；锁文件持久化单调递增 `generation` 号，`capture_workspace_baseline` 返回 4 元组（兼容 3 元组），跨进程释放锁自动触发共享基线失效重扫。
-- `settings` 增量键（绝不改既有键默认值）：`advisor_slot_id:""`, `advisor_model:""`, `advisor_max_calls_per_5h:3`（1..50 非 bool 整数校验，全链路透传至 `build_tribody_snapshot` / `task_runner` / `mcp_server`）, `auto_advisor_enabled:True`, `must_consult_projects:[]`；`work_reasoning_effort` / `review_reasoning_effort` 引用 `models.py` `ALLOWED_REASONING_EFFORTS`。
-- `task_runner.py` & `models.py`：
-  - `SwarmTaskItem` 增量支持 `hang_guard_triggered: bool = False`、`sandbox_bypassed: bool = False`、`sibling_touched: List[str]`。
-  - `pick_best_slot(..., reserve_active: bool = False)`：同一 `self._mutex` 内先按 `_slot_has_usable_quota(s, reserve)` 过滤有额度槽（无则回退已登录），再按 `(is_temporarily_degraded(s), bool(s.balance_low), s.active_tasks, -_slot_quota_score(s), -int(s.is_default))` 优先健康空闲槽，`reserve_active=True` 原子预占 `active_tasks += 1`（`start_task` `try/finally` 回滚）；仅行首锚定匹配 `err_file` 尾部独立 `ERROR:` 行或 `error_text` 网关故障设 60s 降权。
-  - 双通道分层超时与韧性对齐：`_resolve_task_timeout` 统一 Codex/Agy（`check=60s / consult=180s / low=420s / medium=660s / high=900s`）；Agy 复用参数化轮询；单任务 `wait=True` 110s 转异步（保留关口）；`cancel_task` 取消活跃写任务延迟审计解锁 + 30s 兜底；子进程独立 `_tmp/<task_id>`。
-  - Windows 沙箱缓存探针：`_probe_windows_codex_workspace_write` 仅测 `.exe`（`stdin=DEVNULL`），当前退化只读故保留兼容 bypass 并全链路透出 `sandbox_bypassed=True`。
-  - **单任务覆盖**：`start_task`/`_start_agy_task`/`dispatch_parallel_swarm` 透传可选 `model_override` 与 `reasoning_effort_override`（未传沿用全局且不改 `self.settings`；显式 GPT 模型自动选槽，`agy::` 走 Agy 通道，异步/同步/并行返回透出实际 `model` 与 `reasoning_effort`）。
-  - **内置技能**：`skills/generate-plan/`（三模型方案圆桌）、`skills/generate-video/`（三模型视频导演圆桌，含模式 A 定调与模式 B 先出片再精修，出片用极简原生放权 Prompt）、`skills/gpt-prompt-architect/`。
-  - **防卡慢护栏**：`_collect_split_warnings` 非阻塞提醒 + `prompt_compiler.py` 禁重型自测、2 轮修补 `[BLOCKED_BY_TEST]` 止损。
-- `telemetry.py`：
-  - `get_dashboard_snapshot` 返回 `agy_status` 与 `tribody`，追加 `agy::<id>` 与 **「GPT 模型池 · 自动路由有额度账号」**（`auto::<canon>`）分组；OAuth 槽位改用 `codex app-server model/list` + 本地缓存真实探测模型并支持 `fetch_models` / `cli-default`。
-  - `get_task_transcript(task_id: str, offset: int = 0, max_bytes: int = 65536) -> Dict`：按字节 `offset` 增量读取 `task_logs/<task_id>.log`（及 `.out.md` / `agy` `.stdout.json`），对全部槽位 `api_key` 脱敏，解析为结构化事件列表（`prompt`/`message`/`exec`/`patch`/`error`/`final`）并附 `raw_chunk`、`next_offset`、`file_size`、`truncated`、`status`、`elapsed_seconds`、`final_text` 与 `task` 元信息（不存在返 `NOT_FOUND`）。
+- `CodexSwarmPool`：`_load_state` 恢复槽位时归零 `active_tasks`、`session_in_tokens`、`session_out_tokens` 并提供 `reset_session_tokens()`；`codex_cli.py` 刷新槽位在 `life_tok > 0` 时直接取 `.jsonl` 扫描值不二次叠加 `session_*`（无 `.jsonl` 时兜底）；`_save_state` 保留“最近 60 条 ∪ 活跃在途任务”；`_prune_task_logs` 锁外回收超 14 天/120 组外受管日志与孤儿 `_tmp/<task_id>`。
+- `territory_lock.py`：`audit_and_release` 兄弟并发零误报并透出 `sibling_touched`；拦截绝对路径/盘符/UNC/`..`/重解析点/大小写别名；持久化 `generation` 跨进程自动重扫基线。
+- `settings` 增量键：`advisor_slot_id:""`, `advisor_model:""`, `advisor_max_calls_per_5h:3`(1..50 整数), `auto_advisor_enabled:True`, `must_consult_projects:[]`；思考强度引用 `ALLOWED_REASONING_EFFORTS`。
+- `task_runner.py` & `exec_watchdog.py` & `models.py`：
+  - `SwarmTaskItem` 支持 `hang_guard_triggered`、`sandbox_bypassed`、`sibling_touched`、`watchdog_triggered`、`failover_count`、`failover_history`（均带默认值兼容旧 `pool_state.json`）。
+  - **零 Token 本地实时进程监工（`server/pool/exec_watchdog.py`）**：纯标准库按字节增量扫描子进程输出，穿透 `.cmd`/`.sh`/`npm`（`cmd.exe -> node.exe -> codex.exe`）包装链并忽略 `conhost.exe` 判定外部工具子进程；实时拦截 `stream_protocol`（含带 ISO 时间戳 `codex_core::util: OutputTextDelta without active item` 累计 ≥3 次）、`stream_disconnect`（`Reconnecting 4/5|5/5` 保留 `1..3/5` 容忍）、`quota_or_auth`（401/403/429/额度耗尽）、`network_gateway`（500/502/503/504/reset/timeout）、无活跃子进程 `idle_stall`（首包 `75s`/流中途 `105s`）、工蜂重复报错 `error_loop` 与日志雪崩 `log_bloat`（`>4MB`），并按严重度分级冷却故障槽（`600s`/`180s`/`90s`）。
+  - **原地有界跨引擎自动兜底（`MAX_AUTO_FAILOVERS = 2` 硬封顶）**：仅当零脏写零有效产出（写模式先 `audit_and_release(..., keep_lock=True)` 预审无越界无改动）且非顾问/非取消/非 `error_loop`/`log_bloat`/`[BLOCKED_BY_*]` 时，同一 `task_id` 原地最多 1 跳切健康备用 Codex 槽（默认模式自动适配槽位模型不死锁初选槽 `api_model`）+ 1 跳降级至官方 Agy Gemini 省额高性价比模型（优先 `gemini-4-neon-high`，校验 `five_hour_remaining_pct`/`weekly_remaining_pct` 保留阈值，`append_stderr=True` 保留前序 `[SWARM-WATCHDOG]` 轨迹）。
+  - `pick_best_slot(..., reserve_active=False)`：同锁五维字典序选健康空闲有额度槽并原子预占 `active_tasks += 1`；双通道分层超时（`60/180/420/660/900s`）、单任务 `wait=True` 110s 转异步（保关口）、取消写任务延迟审计解锁 + 30s 兜底、Windows `.exe` 沙箱探针缓存与 `sandbox_bypassed` 透出。
+  - 单任务可选覆盖 `model_override` / `reasoning_effort_override`（不改全局 `self.settings`，支持 `auto`/`slot_id`/`agy::`）；`prompt_compiler.py` 与 `agents/native-worker.md`/`iqc-auditor.md` 同步固化 `-NoProfile`、禁 `>50KB` 整文件倾倒及同错 2 次 `[BLOCKED_BY_ERROR]`/`[BLOCKED_BY_TEST]` 硬止损。
+- `telemetry.py`：追加 `agy::<id>` 与 `auto::<canon>` 自动池分组；OAuth 真实探测 `model/list`；`get_task_transcript(task_id, offset=0, max_bytes=65536)` 字节增量脱敏读取 6 类结构化事件并透出 `watchdog_triggered`、`failover_count`、`failover_history`。
 
-## 5. L4 MCP 网关、副屏 HTTP 与 CLI (`mcp_server.py` / `install.py`)
-- **模型侧 MCP 工具死守 5 个（Schema 1,951 字，`dispatch_swarm_tasks` 支持 `mode="consult"` + `gate` + `override` 及单任务可选 `model` / `reasoning_effort` 覆盖）**；App 工具 10 个（`app_manage_task_or_lock` 支持只读 `action="get_task_transcript"` + `offset` + `max_bytes`，轻量直返不含全量快照），总计 15 工具不变；全入口拒绝非 dict `arguments` 返 `INVALID_ARGUMENT`。
-- `run_standalone_http(dispatcher, port, open_browser=True, lan=False, read_only_lan=False)`（端口越界 `not 1..65535` 非 0 退出）：默认绑 `"127.0.0.1"`，`lan=True` 绑 `"0.0.0.0"`；`read_only_lan=True` 非 loopback 时仅放行 `app_get_dashboard` 与 `app_manage_task_or_lock(action="get_task_transcript")`，其余写请求返 `HTTP 403 READ_ONLY_LAN`；GET 路由含 `/`、`/orbit`、`/widget`、`/manifest.webmanifest`、`/api/lan-info`；`install.py --preview` 透传 `--lan` 与 `--read-only-lan`。
+## 5. L4 MCP 网关、副屏 HTTP 与插件分类总控 (`mcp_server.py` / `skill_packs.py` / `install.py`)
+- **模型侧死守 5 工具（Schema 1,951 字）** + App 侧 10 工具 = 15 工具不变（`get_task_transcript` 只读直返；`app_manage_tribody` 的 `pack_inventory`/`pack_apply`/`pack_status` 提前返回交独立 `SkillPackManager` 处理，不占池锁）。
+- `SkillPackManager`：管理 9 大分类与科研 5 细分官方插件（`agy.exe plugin` 无 `PIPE` 临时文件 `5s` 超时）及 `~/.skill-vault/` 同盘休眠切换（CTF 二次确认，核心底座 `PROTECTED_ITEM`）。
+- `run_standalone_http(..., lan=False, read_only_lan=False)`：`read_only_lan=True` 非回环仅放行 `app_get_dashboard` 与 `get_task_transcript`，其余写请求返 `HTTP 403 READ_ONLY_LAN`。
 
 ## 6. L5 控制台 UI 升级与构建产物归属 (`ui/src/*` & `ui/build.py`)
-- **本项目打包构建产物归属**：`ui/console.html`（`211,073` 字节）为派生打包产物，归主控在 L2 合波后统一运行 `python -B ui/build.py` 生成，工蜂 `owned_paths` 只领 `ui/src/**`。
-- `ui/src/js/task_drawer.js`（`#taskTranscriptDrawer`）：三处「看进展」入口、关闭 0 请求、展开且 `running` 每 1.5s 按 `next_offset` 增量拉取、双视图双主题、只读禁终止。
-- `ui/src/js/orbit_view.js`（MIT 署名，2D Canvas 3D 星盘，`document.hidden` 休眠，点击联动 `#orbitDetailCard` 与抽屉）。
-- `live_bar.js`：`stale_process===true` 琥珀色后端重载提醒；仅 `ui_mtime` 变更亮蓝色刷新界面提示。
-- 策略与状态控件：`#autoAdvisorChk`、`#advisorAutoStatus`、`#advisorMaxCallsInput`（1..50 整数校验、实时/批量保存、只读 LAN 禁用）、`#mustConsultProjectsInput`、`#advisorModelSelect`、`#refreshStrategyModelsBtn`、唯一 `#codexEnabledChk`、`#reviewModelSelect`；`#advisorGateStatus` 与三体环 Claude 卡片统一展示 `已调用 X 次 · 已用额度 Y%`（移除 `关口余`）。
+- **本项目打包构建产物归属**：`ui/console.html` 为派生打包产物，归主控在 L2 合波后统一运行 `python -B ui/build.py` 生成，工蜂 `owned_paths` 只领 `ui/src/**`。
+- **双态设计系统与消黑启动**（`tokens.css` / `layout.css` / `shell.html` / `main.js`）：默认 `data-theme="light" data-boot="pending"`（清透白昼星象仪 `#F7F8FA` 与哑光石墨天文台 `#111216` 双态 `20px` 微点阵画布，记忆 `localStorage["swarm_theme"]` 并兼容宿主主题同步；首屏脉冲骨架在首次快照渲染或 900ms 兜底切 `data-boot="ready"`）；`.tabs-bar` 升级为居中悬浮胶囊导航坞（Floating Pill Dock，含线性图标与 `data-dock-tip` 气泡），卡片采用 Double-Bezel 双层内嵌与 `--spot-x/--spot-y` 悬停柔和聚光。
+- `ui/src/js/particles_fx.js`（`window.SwarmParticlesFX`：`init/burst/syncTheme/setEnabled/isEnabled/refreshMagnets`）：单一固定透底 Canvas 实现 56 颗呼吸微星尘鼠标磁吸场、点击多形态物理爆发（微圆点+四角星芒+扩散微环）、主按钮 `data-magnet` 轮廓磁吸微尘与卡片聚光坐标委托；顶栏 `#particlesToggleBtn` 持久化开关，`document.hidden` / `prefers-reduced-motion` / 4s 静止自动停帧休眠。
+- `ui/src/js/orbit_view.js`（MIT 署名 `AFangTeam/TriBody-Agents`）：`clearRect` 透底天体星象仪（15°/90° 罗盘刻度、彗尾流光脉冲、磨砂立体球体、空数据 3 条虚线待命星轨环），点击联动粒子爆发、`#orbitDetailCard` 与抽屉。
+- `ui/src/js/slots_view.js`：`#resetSessionTokensBtn`（「清零」）基于 `sessionStorage` 记录会话实时计数基线（后端重启变小自动重置基线，局域网只读 `lan-readonly` 自动禁用），KPI 数值支持 200ms 平滑过渡。
+- `ui/src/js/plugin_view.js`（`#tab-plugins`「插件与技能」懒加载，9 大分类与科研 5 细分开关、CTF 二次确认、核心锁定、只读禁用）与 `ui/src/js/task_drawer.js`（`#taskTranscriptDrawer` 三入口按需增量拉取）。
+- `live_bar.js`（`stale_process===true` 琥珀色后端重载提醒；`ui_mtime` 蓝色前端刷新提示）及策略控件（`#autoAdvisorChk`、`#advisorMaxCallsInput`、`#mustConsultProjectsInput`、`#advisorModelSelect`、`#refreshStrategyModelsBtn`、唯一 `#codexEnabledChk`、`#reviewModelSelect`）。
 
 <!-- ARCHIVE_START -->
 ## 7. 历史里程碑归档（不注入工蜂上下文）
+- **[零 Token 本地实时进程监工、有界跨引擎 `gemini-4-neon-high` 省额兜底与子代理防循环止损护栏 · 2026-12-15]**：采用外挂独立模块方案①（与并行 UI/Token 会话 0 文件冲突协同），分两波施工并经独立只读 `iqc-auditor` 二轮真机终审【通过】（首轮真机抓出 1 项 `npm`/`codex.CMD` 启动包装链致 `idle_stall` 失效【挡上线】与 3 项【建议】并 1 轮热续接全部清零，终审 0 挡上线，全套单测 `60/60` + `scripts/e2e_verify.py` `305/305` + 真实 `.cmd`/Stdio 子进程专项实测全绿，死守 5 模型工具 / `1,951` 字 Schema）：① 新增纯标准库 `server/pool/exec_watchdog.py`（零大模型 Token 消耗），按字节增量扫描并单次内存进程快照穿透 `cmd.exe -> node.exe -> codex.exe` / `.cmd`/`.sh` 包装链（过滤 `conhost.exe`），即时拦截 `OutputTextDelta without active item` 等流式协议失配、断流、401/403/429 配额鉴权、500~504/网络故障、无外部子进程静默僵死（`75s/105s`）、重复报错死循环与 `>4MB` 日志暴涨，精准提取顶格报错防 stdout 淹没，并对故障槽分级冷却（`600s/180s/90s`）；② 极薄接入 `task_runner.py` / `models.py` / `telemetry.py`，同一 `task_id` 零脏写零产出时支持最多 2 跳有界自动接管（1 跳健康备用 Codex 槽 + 1 跳官方 Agy `gemini-4-neon-high` 省额兜底，校验 5h/周真实剩余额度、保锁预审计禁越界重跑、`append_stderr=True` 完整保留 `[SWARM-WATCHDOG]` 轨迹与密钥脱敏）；③ 在 `prompt_compiler.py`、`agents/native-worker.md`、`agents/iqc-auditor.md` 固化 `-NoProfile`、禁整文件打印 `>50KB` 大文件及同错 2 次 `[BLOCKED_BY_ERROR]`/`[BLOCKED_BY_TEST]` 硬止损，新增 `tests/test_exec_watchdog.py`、`tests/test_failover_integration.py`、`tests/test_prompt_guardrails.py`。
+- **[清透星象仪双态 UI 设计系统、物理粒子引擎、透底星盘与会话实时 Token 统计修复 · 2026-12-15]**：4 路 GPT 工蜂互斥领地施工 + 主控合波构建 `ui/console.html` + 独立只读 `iqc-auditor` 真机全链路终审【通过】（0 挡上线，`tests/` `55/55` + `scripts/e2e_verify.py` `305/305` + 真实 HTTP/只读网卡 LAN 403/Node VM 实测全绿，死守 5 模型工具 / `1,951` 字 Schema）：① 新增零依赖 `ui/src/js/particles_fx.js`（环境星尘引力场、点击多形态物理爆发、主按钮磁吸微尘、Spotlight 聚光委托、隐藏/无障碍停帧与 `#particlesToggleBtn` 开关）；② 重构 `tokens.css`/`layout.css`/`shell.html`/`main.js` 为清透白昼 & 哑光石墨双态点阵画布、`data-boot` 首屏消黑骨架、居中悬浮 Floating Pill Dock 与 Double-Bezel 卡片，并将 `orbit_view.js` 升级为 `clearRect` 透底天体星象仪（15°/90° 罗盘刻度、彗尾流光、空数据待命双星轨）；③ 修复 `codex_pool.py` 启动未归零 `session_in/out_tokens`（致显示 `19.80M`）与 `codex_cli.py` 刷新槽位二次重复叠加历史 Token 的缺陷，新增 `reset_session_tokens()`、`tests/test_session_tokens.py` 及前端 `#resetSessionTokensBtn` 一键基线清零。
+- **[控制台「插件与技能」分类与科研 5 细分总开关 + 全局章程/技能脱水 · 2026-12-14]**：经三模型 `generate-plan` 三轮收敛定稿、3 路 Codex 并行施工与 1 轮热续接清零 Windows 超时句柄回收细节，独立只读 IQC 二轮真机终审【通过】（0 挡上线、0 建议，`tests/test_skill_packs.py` `8/8` + `scripts/e2e_verify.py` `305/305` 全绿，5 模型工具 / `1,951` 字 Schema 零膨胀）：① 新增物理隔离 `server/skill_packs.py` 与前端第 4 标签页 `#tab-plugins`（`ui/src/js/plugin_view.js`），复用 `app_manage_tribody` 提前返回（不占 `self.pool._mutex`、不入 dashboard 轮询、`taskkill /F /T` 5s 超时杀树防挂死），支持 9 大分类总开关、科研 5 学科默认平铺独立开关、CTF 12 项保留开启与二次确认、核心底座防误关保护及局域网只读静默禁用；② `rules/AGENTS.md` 从 5,201 字脱水精简至 27 行（保留 7 组防漏加载门禁），修复 `gpt-prompt-architect` 裸标签；③ 全局技能完成冗余 Junction 与旧 `ego-browser` 2.2.1 遮蔽清理、`migrated-settings` 重复项归档、数学建模 13 合 1（`math-modeling-orchestrator` 126 行）及 `excalidraw-diagram` 132 行脱水（全量备份于 `~/Skill-Backups/20261214-slim/`）。
 - **[v1.5.2 脱敏发布与 V4 介绍视频上架 · 2026-12-14]**：完成全仓隐私与第三方中转名称脱敏（后端注释、前端占位示例、E2E 测试槽位名与防错文档全部替换为通用示例），版本升至 `1.5.2`；新增视频封面图 `assets/intro-video-cover.png`，重写去 AI 味的 `README.md`（明确说明核心功能、合规边界、安全机制与插件更新状态），合波重建 `ui/console.html`、通过全量 E2E 回归并打包发布带 V4 1080p 介绍视频的 `v1.5.2` Release。
 - **[多模型视频导演圆桌技能 `generate-video` · 2026-12-13]**：单蜂 Codex 新建 `skills/generate-video/SKILL.md` 与 `skills/generate-video/templates.md`，经独立只读 IQC 首轮实测抓出 3 项写模式契约【挡上线】（精修误用 `mode="work"` 丢 `resume_session_id`、漏填相对路径 `owned_paths`、全新独立目录未说明 `scan_init` 过 `STATE.md` 护栏）→ 热续接 1 轮全部清零并落实 3 条建议，复审经真实 `SwarmMcpDispatcher` 5 步全链路实测【通过】（0 挡上线、0 建议）：支持模式 A（三模型圆桌定调→极简原生放权出片→看片精修）与模式 B（先自由出片再圆桌精修）、主控省额不直读大视频、单任务 `model`/`reasoning_effort` 透传及 `# 稀缺顾问关口简报` 字节级透传。
 - **[单任务级模型与思考深度覆盖 · 2026-12-13]**：单蜂 Codex 施工 + 全量 E2E 回归（`305/305` 全绿，5 模型工具 / `1,951` 字 Schema）+ 独立只读 IQC 真实 stdio 进程终审【通过】（0 挡上线）：① `server/mcp_server.py` 在 `dispatch_swarm_tasks` 的 task schema 与校验新增可选 `model`（非空字符串）与 `reasoning_effort`（`ALLOWED_REASONING_EFFORTS` 枚举），非法值返 `INVALID_ARGUMENT`；② `server/pool/task_runner.py` 完整打通 `start_task` / `_start_agy_task` / `_start_consult_task` / `dispatch_parallel_swarm` 的单任务 `model_override` 与 `reasoning_effort_override` 透传（支持 GPT 自动选槽、显式 `slot_id+model`、`agy::` 前缀路由及 `ultra/xhigh/max/persistent` 全档位），绝不修改全局 `self.settings`，异步返回透出实际 `model` 与 `reasoning_effort`；③ `rules/AGENTS.md` 同步允许在老板明确指定时透传单任务参数。
