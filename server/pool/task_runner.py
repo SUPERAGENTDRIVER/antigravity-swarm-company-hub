@@ -2062,12 +2062,7 @@ class TaskRunnerMixin:
                     ),
                 }
 
-            rev_sid = str(self.settings.get("review_slot_id") or "").strip()
-            rev_m = str(self.settings.get("review_model") or "")
-            if rev_sid == "antigravity":
-                iqc_tip = f"所有工蜂已返回结果。当前全局终审模型已设为 Gemini 原生（{rev_m or 'gemini-inherit'}），请总指挥立即委派内置只读 `iqc-auditor` 子代理对照 STATE.md 巡检，通过后由总指挥唯一更新 STATE.md。"
-            else:
-                iqc_tip = f"所有工蜂已返回结果。请总指挥立即调用 `codex_review_changes`（路由至 {rev_m + '-' + rev_sid if rev_sid and rev_m else '默认终审模型'}）或委派只读 `iqc-auditor` 对照 STATE.md 巡检，通过后由总指挥唯一更新 STATE.md。"
+            iqc_tip = "所有工蜂已返回结果。请核查变更并按需更新 STATE.md；常规小改无需重跑全量回归或调用 IQC，仅在重大/高风险变更或用户明确要求时按需验收。"
             return {
                 "ok": all(r.get("ok") for r in results) and all(t["status"] == "completed" for t in final_tasks) and len(final_tasks) == len(started_ids),
                 "still_running": False,

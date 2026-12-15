@@ -1,6 +1,6 @@
 # 状态主账本 (swarm-company-hub v1.6.0)
 > 总指挥唯一写；工蜂与IQC只读。当前状态：**v1.6.0 已整理准备发布**（含零 Token 本地实时进程监工与 `gemini-4-neon-high` 跨引擎有界兜底、清透星象仪双态 UI 与物理粒子引擎、会话 Token 统计修复、控制台「插件与技能」分类总控及按需验收规则更新；模型工具死守 5 个 / 1,951 字 Schema）。
-> 验证命令（强制独立临时 `SWARM_DATA_DIR`）：`python -B ui/build.py`、`python -B scripts/e2e_verify.py`。
+> 常用构建与按需测试命令（测试强制使用临时 `SWARM_DATA_DIR`，仅在业务代码确有必要时按需执行，日常文档/发版不重跑）：`python -B ui/build.py`（改前端时）、`python -B scripts/e2e_verify.py`（仅大改核心链路时按需）。
 > 合规红线：严禁伪造额度、严禁读未公开端口/Keyring、严禁更改用户既有默认策略、模型工具上限死守 5 个、保留 `AFangTeam/TriBody-Agents` MIT 署名。
 
 ## 1. L0 单一事实源与错误约定 (`server/config.py`)
