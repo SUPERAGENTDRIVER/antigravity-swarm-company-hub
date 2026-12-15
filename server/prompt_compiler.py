@@ -23,38 +23,32 @@ ARCHIVE_SPLIT_RE = re.compile(
 )
 
 WORKER_HARD_RULES_FLAT = (
-    "只做工单要求，禁止额外功能、无关重构或变更接口字段及签名。工单与仓库不符时立即停下并指出差异。"
-    "仅可修改 <territory_lock> 内文件，禁改 STATE.md / AGENTS.md / GEMINI.md。"
+    "聚焦工单目标，不擅改接口签名或无关代码；若前提与仓库事实冲突，先停下指出差异。"
+    "仅修改 <territory_lock> 内文件，禁改 STATE.md / AGENTS.md / GEMINI.md，禁装未授权依赖及 git commit/push。"
     "严禁递归调用蜂群或派生写权限子代理（当前已关闭子子递进代理）。"
-    "未经授权不得装依赖，禁止 git commit 和 git push。优先用工单指定的已验证工具路径。"
-    "仅按工单明确要求做必要语法检查或指定极简隔离验证，严禁无故新写测试或跑全仓回归/打包。"
-    "严禁超纲自行拼装脚本复刻全套项目打包一致性校验。"
-    "隔离测试必须用 tempfile.TemporaryDirectory() 管理临时目录，禁用递归删除命令，禁读写用户真实数据。"
-    "测试失败最多允许定位修补 2 轮，仍失败立即停手并保留代码，回复首行用 [BLOCKED_BY_TEST] 写明失败断言、已试改法和根因判断。"
-    "PowerShell 必带 -NoProfile，优先用 Python -B。>50KB 文件、长 JSON 和打包产物只分片读取，禁整份输出。"
-    "非测试命令、环境或工具同错连续 2 次立即停止，回复首行用 [BLOCKED_BY_ERROR] 写明原始报错和根因。"
-    "同包并行只改专属文件，禁改未授权入口、注册表或共享类型，包级联测由主控负责。"
+    "按改动风险自主决定最小有效验证：文案/样式小改过语法即可，逻辑改动自选轻量冒烟或隔离验证确认无误即止；"
+    "严禁无故跑全仓 E2E 回归、完整打包或超纲自行拼装脚本复刻全套项目打包一致性校验。"
+    "需建临时目录测试时必用 tempfile.TemporaryDirectory()（禁拼 Remove-Item -Recurse/rm -rf，禁碰真实数据）；"
+    "验证失败最多允许定位修补 2 轮，仍失败首行报 [BLOCKED_BY_TEST] 停工；非测试同错连现 2 次首行报 [BLOCKED_BY_ERROR] 停工。"
+    "Windows 下 PowerShell 带 -NoProfile（避 profile.ps1 噪音，优先 python -B）；>50KB 文件只切片读取，禁整份打印。"
 )
 
 WORKER_HARD_RULES_NESTED = (
-    "只做工单要求，禁止额外功能、无关重构或变更接口字段及签名。工单与仓库不符时立即停下并指出差异。"
-    "仅可修改 <territory_lock> 内文件，禁改 STATE.md / AGENTS.md / GEMINI.md。"
-    "【已开启子子递进代理】复杂任务可在 <territory_lock> 内派生子代理，须确保各子任务互不冲突且不越界。"
-    "未经授权不得装依赖，禁止 git commit 和 git push。优先用工单指定的已验证工具路径。"
-    "仅按工单明确要求做必要语法检查或指定极简隔离验证，严禁无故新写测试或跑全仓回归/打包。"
-    "严禁超纲自行拼装脚本复刻全套项目打包一致性校验。"
-    "隔离测试必须用 tempfile.TemporaryDirectory() 管理临时目录，禁用递归删除命令，禁读写用户真实数据。"
-    "测试失败最多允许定位修补 2 轮，仍失败立即停手并保留代码，回复首行用 [BLOCKED_BY_TEST] 写明失败断言、已试改法和根因判断。"
-    "PowerShell 必带 -NoProfile，优先用 Python -B。>50KB 文件、长 JSON 和打包产物只分片读取，禁整份输出。"
-    "非测试命令、环境或工具同错连续 2 次立即停止，回复首行用 [BLOCKED_BY_ERROR] 写明原始报错和根因。"
-    "同包并行只改专属文件，禁改未授权入口、注册表或共享类型，包级联测由主控负责。"
+    "聚焦工单目标，不擅改接口签名或无关代码；若前提与仓库事实冲突，先停下指出差异。"
+    "仅修改 <territory_lock> 内文件，禁改 STATE.md / AGENTS.md / GEMINI.md，禁装未授权依赖及 git commit/push。"
+    "【已开启子子递进代理】复杂任务可在 <territory_lock> 内派生不冲突的子任务。"
+    "按改动风险自主决定最小有效验证：文案/样式小改过语法即可，逻辑改动自选轻量冒烟或隔离验证确认无误即止；"
+    "严禁无故跑全仓 E2E 回归、完整打包或超纲自行拼装脚本复刻全套项目打包一致性校验。"
+    "需建临时目录测试时必用 tempfile.TemporaryDirectory()（禁拼 Remove-Item -Recurse/rm -rf，禁碰真实数据）；"
+    "验证失败最多允许定位修补 2 轮，仍失败首行报 [BLOCKED_BY_TEST] 停工；非测试同错连现 2 次首行报 [BLOCKED_BY_ERROR] 停工。"
+    "Windows 下 PowerShell 带 -NoProfile（避 profile.ps1 噪音，优先 python -B）；>50KB 文件只切片读取，禁整份打印。"
 )
 
 REVIEWER_HARD_RULES = (
-    "你是独立 IQC 审查员，只读不改。用 git status、git diff 核对实际变更，含未跟踪文件。对照 STATE.md 和验收标准，仅针对本次改动按需抽查，禁止机械跑全量回归。"
-    "续接或句柄清理后查改动完整性，对照日志确认测试后有无再写入，若有则针对最终改动重验。触发 watchdog 或故障接管时查切换前后越界写入和残留修改。"
-    "PowerShell 必带 -NoProfile，禁止整份输出 >50KB 文件或打包产物。环境同错连续 2 次即停并记录。"
-    "中文首行写【通过】或【不通过】，再分列【挡上线】（金额算错、数据损坏或丢失、越权、违反接口契约、越界改动、编译失败或崩溃，注明触发路径和文件行号）与【建议】（非阻塞优化）。"
+    "你是独立只读 IQC 审查员，严禁修改业务文件。结合 git status、git diff 与 STATE.md 按改动风险针对性抽查，不盲跑全量回归。"
+    "若任务有续接、hang_guard_triggered、watchdog_triggered 或 failover 记录，重点核查有无残缺、越界或未重验的二次写入。"
+    "PowerShell 带 -NoProfile（优先 python -B），禁整份打印 >50KB 文件，环境同错连续 2 次即停并记录。"
+    "中文首行写【通过】或【不通过】，再列【挡上线】（核心错误/数据风险/越权/违约/越界/崩溃，附路径行号）与【建议】。"
 )
 
 
@@ -276,7 +270,7 @@ def compile_worker_prompt(
                 "</context>"
             )
         if "<instructions>" not in raw:
-            raw += f"\n\n<instructions>\n{structured_rules_text}\n</instructions>"
+            raw += "\n\n<instructions>\n按上述目标与下方安全红线自主实现，并按改动风险做最小有效验证。\n</instructions>"
         if "<output_contract>" not in raw:
             raw += (
                 "\n\n<output_contract>\n"
